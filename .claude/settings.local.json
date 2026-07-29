@@ -33,7 +33,13 @@
       "PowerShell(Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }; Start-Sleep 1; \"done\")",
       "Bash(/c/xampp/mysql/bin/mysql.exe -u root spklu_db -e \"UPDATE users SET role='SUPERADMIN' WHERE id=13;\")",
       "Bash(/c/xampp/mysql/bin/mysql.exe -u root spklu_db -N -e \"SELECT email FROM users WHERE id=13\")",
-      "Bash(npm run *)"
+      "Bash(npm run *)",
+      "Bash(grep -n '\\\\$SELECT\\\\|\\\\$AUTH\\\\|\\\\$START,' SPKLU_Esp32_Rev8.2.ino)",
+      "Bash(grep -n \"case.*:.*\\\\/\\\\/.*motor\\\\|btnMotor\\\\|BTN_M\\\\|pageId.*==.*motor\\\\|MOTOR_PAGE\\\\|selectMotor\\\\|onTouch\\\\|processTouch\\\\|handleTouch\" SPKLU_Esp32_Rev8.2.ino)",
+      "Bash(mkdir -p \"C:\\\\Users\\\\TECH ASIA\\\\CMW-Charger\\\\docs\\\\superpowers\\\\specs\" 2>&1)",
+      "Bash(git commit -m ' *)",
+      "Bash(cd \"C:\\\\Users\\\\TECH ASIA\\\\CMW-Charger\" && echo \"=== spklu_types.h ===\" && cat spklu-backend/../SPKLU_Esp32_Rev8.2/spklu_types.h 2>&1 *)",
+      "Bash(arduino-cli version *)"
     ]
   }
 }
