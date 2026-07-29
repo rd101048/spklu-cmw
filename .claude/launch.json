@@ -7,6 +7,13 @@
       "runtimeArgs": ["run", "dev"],
       "cwd": "spklu-frontend",
       "port": 5173
+    },
+    {
+      "name": "spklu-backend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "cwd": "spklu-backend",
+      "port": 3001
     }
   ]
 }

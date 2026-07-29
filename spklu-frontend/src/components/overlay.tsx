@@ -16,6 +16,11 @@ export function Modal({
 }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const reduce = useReducedMotion();
+  // onClose berubah referensi tiap re-render pemanggil (mis. saat state input
+  // di dalam modal berubah per keystroke) — pakai ref agar itu tidak memicu
+  // effect ini lagi dan merebut fokus balik dari input yang sedang diketik.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -26,7 +31,7 @@ export function Modal({
     ref.current?.focus();
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onClose(); return; }
+      if (e.key === 'Escape') { onCloseRef.current(); return; }
       if (e.key !== 'Tab') return;
       // Focus trap: Tab tidak boleh keluar dari dialog ke halaman di belakang.
       const nodes = ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE);
@@ -42,7 +47,7 @@ export function Modal({
       document.body.style.overflow = prevOverflow;
       prevFocus?.focus?.(); // kembalikan fokus ke pemicu saat dialog tutup
     };
-  }, [open, onClose]);
+  }, [open]);
 
   return (
     <AnimatePresence>
