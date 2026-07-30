@@ -180,25 +180,20 @@ langsung dianggap invalid (harus resend/login ulang), supaya OTP 6 digit
   `mfa_enabled=false`, otomatis diarahkan ke layar setup wajib (§2.3),
   tidak bisa dilewati/ditutup.
 
-## 7. Keputusan terbuka (perlu konfirmasi user sebelum implementasi)
+## 7. Keputusan (dikonfirmasi user 2026-07-30)
 
-1. **Setelah setup MFA admin pertama kali (§2.3), device itu langsung
-   dianggap "diingat" atau tidak?** Rekomendasi: **ya, langsung diingat**
-   (device yang baru saja membuktikan kepemilikan email admin masuk akal
-   untuk dipercaya 30 hari) — supaya admin tidak langsung diminta OTP lagi
-   di detik berikutnya. Perlu konfirmasi.
-2. **Cookie trusted-device**: `SameSite=Lax` + `Secure` + `HttpOnly`, umur 30 hari,
-   di-scope ke domain API. Karena frontend & API sekarang beda origin
-   (`VITE_API_URL` terpisah), perlu pastikan cookie cross-site ini tetap
-   terkirim — kemungkinan butuh `SameSite=None; Secure` kalau frontend dan
-   backend beda domain/subdomain saat production nanti. Ini perlu dicek
-   ulang saat migrasi VPS baru selesai dan domain final sudah fix.
-3. **Superadmin yang mematikan MFA admin lain**: apakah SUPERADMIN boleh
-   force-reset `mfa_enabled=false` milik ADMIN lain (mis. kalau admin
-   kehilangan akses email)? Rekomendasi: ya, tambahkan endpoint
-   `POST /api/admin/users/:id/mfa/reset` (SUPERADMIN only) sebagai jalur
-   pemulihan darurat, mencatat siapa yang reset di log (mirip pola
-   `admin_actions` yang sudah ada untuk balance).
+1. **Device setelah setup MFA admin pertama kali langsung dianggap "diingat"
+   (30 hari)** — dikonfirmasi ya. Setup wajib (§2.3) otomatis set cookie
+   trusted-device seperti alur `mfa/verify` biasa.
+2. **Cookie trusted-device**: `HttpOnly` + `Secure`, `SameSite=Lax` untuk
+   sekarang; akan direvisit ke `SameSite=None; Secure` kalau frontend/backend
+   ternyata beda domain/subdomain setelah migrasi VPS baru selesai —
+   dikonfirmasi ok, jadi item follow-up pasca-migrasi, bukan blocker.
+3. **SUPERADMIN TIDAK bisa force-reset MFA admin lain** — dikonfirmasi tidak
+   perlu endpoint reset. Konsekuensi: kalau seorang admin kehilangan akses
+   ke emailnya sendiri, satu-satunya jalur pemulihan adalah manual lewat DB
+   (operator server set `mfa_enabled=0` langsung via SQL). Tidak ada endpoint
+   API untuk ini di iterasi ini.
 
 ## 8. Testing
 
