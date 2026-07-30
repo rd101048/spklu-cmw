@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import rateLimit from 'express-rate-limit';
 import { query } from '../db.js';
 import { authRequired } from '../auth/jwt.js';
 import { paginate } from './helpers.js';
@@ -14,6 +15,19 @@ userRouter.use(authRequired);
 
 // Sama dengan ADMIN_ROLES di auth.js (dipakai untuk guard MFA-wajib di bawah).
 const ADMIN_ROLES = ['ADMIN', 'SUPERADMIN'];
+
+// Important 2 (final round): dipindah dari app.js. Dulu dipasang app-level di
+// '/api/user/me/mfa' SEBELUM authRequired — request tanpa token pun memakan
+// kuota (401 tetap menghabiskan jatah), dan cakupannya termasuk verify-enable
+// & disable yang TIDAK kirim email sama sekali, jadi kuota "lindungi kirim
+// Gmail" terkuras oleh rute yang tidak pernah kirim apa pun. Sekarang dipasang
+// hanya pada satu rute di bawah (POST /me/mfa/enable, satu-satunya yang
+// benar-benar memicu sendOtpEmail), SETELAH userRouter.use(authRequired) di
+// atas — jadi permintaan tanpa token gagal 401 duluan tanpa menyentuh limiter
+// ini sama sekali. Window/limit tetap 5/jam (sama seperti sebelumnya):
+// enable + 2 verify salah + re-enable + verify sukses = 5, pas di batas
+// untuk alur normal, masih cukup ketat untuk membatasi abuse kuota Gmail.
+const mfaEnableLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false });
 
 userRouter.get('/me', async (req, res, next) => {
   try {
@@ -141,7 +155,7 @@ userRouter.post('/notifications/read', async (req, res, next) => {
 // MFA opsional untuk user biasa: aktifkan butuh konfirmasi kepemilikan email
 // via OTP (purpose ENABLE); nonaktifkan butuh re-entry password (bukan OTP),
 // supaya sesi yang dicuri tidak bisa mematikan MFA korban.
-userRouter.post('/me/mfa/enable', async (req, res, next) => {
+userRouter.post('/me/mfa/enable', mfaEnableLimiter, async (req, res, next) => {
   try {
     const [u] = await query('SELECT * FROM users WHERE id = ?', [req.user.id]);
     if (!u) return res.status(404).json({ error: 'User tidak ditemukan' });

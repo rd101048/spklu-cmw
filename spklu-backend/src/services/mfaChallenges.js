@@ -95,7 +95,14 @@ export async function createAndSendChallenge(user, purpose) {
     // err berasal dari nodemailer (lib pihak ketiga) — .status bisa berupa
     // apa saja yg truthy dan bukan integer HTTP valid, jadi divalidasi dulu.
     const status = Number.isInteger(err.status) ? err.status : 503;
-    throw new ApiError(status, err.message || 'Gagal mengirim kode verifikasi, coba lagi');
+    const wrapped = new ApiError(status, err.message || 'Gagal mengirim kode verifikasi, coba lagi');
+    // Important 1: ApiError adalah instance baru, bukan `err` asli, jadi
+    // tanda `expose` dari mailer.js (kalau ada) tidak ikut otomatis —
+    // harus dibawa manual di sini. Hanya err.js (mailer) yang pernah
+    // men-set expose=true untuk pesan buatan sendiri; error nodemailer
+    // asli tidak pernah membawa tanda ini, jadi default-nya tetap masked.
+    if (err.expose === true) wrapped.expose = true;
+    throw wrapped;
   }
 
   // Baru SEKARANG invalidate challenge lama user dgn purpose yg sama (temuan

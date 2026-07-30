@@ -69,7 +69,7 @@ sudo mysql < spklu-backend/db/schema-delta.sql # motor_profiles, enums, settings
 sudo mysql spklu_db < spklu-backend/db/indexes-audit.sql  # index performa
 sudo mysql spklu_db < spklu-backend/db/schema-delta-2.sql # audit log remote-write parameter (Part B)
 sudo mysql spklu_db < spklu-backend/db/schema-delta-3.sql # nomor HP unik (security review)
-sudo mysql spklu_db < spklu-backend/db/schema-delta-4.sql # (lihat isi file utk detail)
+sudo mysql spklu_db < spklu-backend/db/schema-delta-4.sql # top-up langsung & rebalancing saldo oleh admin
 sudo mysql spklu_db < spklu-backend/db/schema-delta-5.sql # MFA email OTP: kolom users.mfa_enabled + tabel mfa_challenges/trusted_devices
 ```
 
@@ -323,28 +323,38 @@ dengan 503 "SMTP belum dikonfigurasi" — termasuk admin yang sebelumnya sudah
 bisa login, karena JWT disimpan di `sessionStorage` (hilang saat browser
 ditutup) dan setiap login baru dievaluasi ulang dari nol.
 
-**Pemulihan yang BENAR-BENAR bekerja** — turunkan sementara role admin yang
-terkunci jadi USER (MFA opsional untuk USER, jadi login langsung berhasil
-tanpa OTP), login, lalu naikkan lagi setelah SMTP diperbaiki:
+**Pemulihan yang BENAR-BENAR bekerja** — turunkan role admin yang terkunci
+jadi USER **DAN** nolkan `mfa_enabled` sekaligus, login, lalu kembalikan
+keduanya setelah SMTP diperbaiki:
 
 ```sql
--- 1) turunkan sementara supaya bisa login tanpa OTP:
-UPDATE users SET role='USER' WHERE email='admin@example.com';
--- 2) login normal di aplikasi (tanpa MFA, karena sekarang role USER)
+-- 1) turunkan role & nolkan mfa_enabled BERSAMAAN supaya bisa login tanpa OTP:
+UPDATE users SET role='USER', mfa_enabled=0 WHERE email='admin@example.com';
+-- 2) login normal di aplikasi (tanpa OTP)
 -- 3) perbaiki SMTP_* di .env, lalu pm2 restart spklu-backend
--- 4) kembalikan role setelah SMTP terbukti bekerja:
+-- 4) kembalikan role setelah SMTP terbukti bekerja — ini otomatis memicu
+--    setup wajib (OTP) lagi di login berikutnya, karena mfa_enabled masih 0:
 UPDATE users SET role='SUPERADMIN' WHERE email='admin@example.com';
 ```
 
-**Kenapa BUKAN `UPDATE users SET mfa_enabled = 0`:** ini adalah prosedur yang
-sebelumnya tertulis di spec (§7 item 3) sebagai jalur darurat, tapi itu keliru
-dan tidak bekerja — `mfa_enabled = 0` justru **persis kondisi** yang memicu
-alur setup wajib untuk admin di `auth.js` (`isAdmin && !user.mfa_enabled` →
-`createAndSendChallenge`), yang tetap butuh SMTP untuk mengirim OTP setup.
-Menjalankan SQL itu tidak mengubah apa pun secara efektif: admin tetap
-diminta OTP (kali ini untuk setup, bukan login) dan tetap gagal di 503 yang
-sama. Prosedur di atas (turunkan role) adalah satu-satunya yang benar-benar
-melewati MFA, karena MFA hanya wajib untuk ADMIN/SUPERADMIN, bukan USER.
+**Kenapa harus DUA kolom, bukan satu:** login di `auth.js` punya dua cabang
+yang bisa menahan admin, dan role saja atau flag saja hanya melewati SALAH
+SATU:
+- Cabang setup-wajib menyala kalau `isAdmin && !user.mfa_enabled` — kalau
+  hanya `role` diturunkan (`mfa_enabled` masih 1), cabang ini tidak lagi
+  menyala (karena `isAdmin` jadi false), TAPI alur jatuh ke cabang login
+  MFA biasa (`user.mfa_enabled` masih 1) yang tetap mengirim OTP dan tetap
+  503 saat SMTP mati — kuncinya cuma pindah cabang, bukan hilang. Ini
+  persis kasus admin mana pun yang **sudah pernah** menyelesaikan setup
+  wajib (yaitu semua admin produksi setelah hari pertama).
+- Kalau hanya `mfa_enabled=0` yang dijalankan (role tetap ADMIN/SUPERADMIN),
+  cabang setup-wajib (`isAdmin && !user.mfa_enabled`) justru menyala dan
+  tetap mengirim OTP setup — tetap butuh SMTP, tetap gagal sama.
+
+Satu-satunya exit di `auth.js` yang mengembalikan token TANPA OTP sama
+sekali adalah cabang yang menguji `!user.mfa_enabled` SETELAH `isAdmin`
+sudah false (lihat cabang login normal) — makanya **role harus USER dan
+`mfa_enabled` harus 0 secara bersamaan**. Set salah satu saja tidak cukup.
 
 ---
 

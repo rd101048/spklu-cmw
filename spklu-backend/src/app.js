@@ -25,15 +25,18 @@ app.use(express.json({ limit: '64kb' }));
 // Rate limit endpoint sensitif (audit M2): brute-force login & spam register/topup.
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false });
 const topupLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
-// Important I1: tanpa limiter ini, registrasi yang terbuka + endpoint enable-MFA
-// tanpa cooldown di createAndSendChallenge (cooldown 60s hanya ada di jalur
-// resend) berarti siapa pun yang login bisa loop /me/mfa/enable dan menghabiskan
-// kuota harian akun pengirim Gmail (~500/hari) — begitu kuota habis, ADMIN pun
-// berhenti menerima OTP mereka (amplifikasi jadi lockout admin).
-const mfaLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false });
+// Important I1 (revisi final round — Important 2): mfaLimiter TIDAK lagi
+// dipasang di sini. Mount app-level lama ('/api/user/me/mfa') berjalan
+// SEBELUM userRouter.use(authRequired), jadi request tanpa token pun ikut
+// memakan kuota (401 tetap menghabiskan jatah 5/jam) — satu penyerang tanpa
+// akun bisa menghabiskan kuota MFA-opt-in seluruh IP/NAT. Mount lama juga
+// mencakup verify-enable & disable, yang TIDAK mengirim email sama sekali,
+// jadi ikut memakan kuota yang sejatinya hanya untuk melindungi kuota kirim
+// Gmail. Limiter yang sama sekarang dipasang di src/routes/user.js, hanya
+// pada rute POST /me/mfa/enable (satu-satunya yang benar-benar kirim email),
+// SETELAH authRequired — lihat komentar di sana.
 app.use('/api/auth', authLimiter);
 app.use('/api/user/topups', topupLimiter);
-app.use('/api/user/me/mfa', mfaLimiter);
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
@@ -50,12 +53,16 @@ app.use((err, _req, res, _next) => {
   const status = err.status || 500;
   if (status >= 500) {
     console.error('[api]', err);
-    // Critical 1 bagian 4: 503 dikecualikan dari masking generik. 503 di sini
-    // HANYA berasal dari mailer.js (SMTP belum dikonfigurasi/gagal kirim OTP) —
-    // pesannya tidak membocorkan detail internal, dan selama outage SMTP admin
-    // butuh tahu APA yang salah, bukan cuma "Terjadi kesalahan pada server",
-    // supaya bisa langsung ke troubleshooting di DEPLOY.md tanpa baca log PM2.
-    if (status === 503) {
+    // Important 1 (final round): TIDAK dikecualikan berdasarkan status code
+    // lagi. Klaim lama "503 hanya berasal dari mailer.js" salah — mfaChallenges.js
+    // membungkus SEMUA error non-integer-status yang lolos dari sendOtpEmail
+    // (termasuk error nodemailer asli spt EAUTH/ENOTFOUND, yang bisa berisi
+    // teks akun/infra) sebagai 503 dan meneruskan err.message apa adanya.
+    // Aturan yang benar: hanya error yang SECARA EKSPLISIT ditandai aman oleh
+    // pembuatnya (err.expose === true, di-set mailer.js hanya untuk pesan
+    // buatan sendiri "SMTP belum dikonfigurasi") boleh diteruskan ke klien.
+    // Semua error >= 500 lain, termasuk 503 yang tidak ditandai, tetap di-mask.
+    if (err.expose === true) {
       return res.status(status).json({ error: err.message || 'Layanan sementara tidak tersedia' });
     }
     return res.status(status).json({ error: 'Terjadi kesalahan pada server' });

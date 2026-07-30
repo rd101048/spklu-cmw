@@ -39,10 +39,26 @@ export async function sendOtpEmail(to, code) {
     if (process.env.NODE_ENV === 'production') {
       const err = new Error('SMTP belum dikonfigurasi — kode OTP tidak bisa dikirim');
       err.status = 503;
+      // Important 1: pesan ini ditulis oleh kita sendiri di atas (bukan
+      // diteruskan dari nodemailer/driver lain), jadi aman ditampilkan ke
+      // klien — beri tanda eksplisit supaya app.js tahu ini boleh di-expose,
+      // bukan menyimpulkannya dari status code semata.
+      err.expose = true;
       throw err;
     }
     console.warn(`[mailer] SMTP belum di-set (dev) — kode OTP untuk ${to}: ${code}`);
     return;
   }
-  await t.sendMail({ from: config.smtp.from, to, subject, text, html });
+  try {
+    await t.sendMail({ from: config.smtp.from, to, subject, text, html });
+  } catch (err) {
+    // Error ini datang dari nodemailer (pihak ketiga) — bisa berisi teks
+    // spesifik akun/infra (mis. EAUTH "Username and Password not accepted",
+    // atau ENOTFOUND nama host SMTP). SENGAJA TIDAK diberi err.expose = true:
+    // beda dengan cabang "SMTP belum dikonfigurasi" di atas (pesan kita
+    // sendiri), pesan nodemailer tidak aman ditampilkan ke klien — app.js
+    // akan memaskingnya jadi pesan generik meski statusnya tetap 503
+    // (lihat mfaChallenges.js yg membungkus jadi ApiError 503 by default).
+    throw err;
+  }
 }

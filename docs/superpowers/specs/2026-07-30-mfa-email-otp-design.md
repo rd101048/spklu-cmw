@@ -196,21 +196,29 @@ langsung dianggap invalid (harus resend/login ulang), supaya OTP 6 digit
    API untuk ini di iterasi ini.
 
    **KOREKSI (final whole-branch review, 2026-07-30):** versi sebelumnya dari
-   item ini menulis prosedurnya sebagai `UPDATE users SET mfa_enabled = 0`.
-   Itu SALAH dan tidak bekerja — `mfa_enabled = 0` adalah persis kondisi yang
-   memicu alur setup wajib untuk admin di `auth.js`
+   item ini menulis prosedurnya sebagai `UPDATE users SET mfa_enabled = 0`
+   SAJA. Itu tidak cukup — `mfa_enabled = 0` sendirian adalah persis kondisi
+   yang memicu alur setup wajib untuk admin di `auth.js`
    (`isAdmin && !user.mfa_enabled` → `createAndSendChallenge`), yang tetap
-   memerlukan SMTP untuk mengirim OTP setup. Kalau SMTP-lah yang jadi
-   penyebab admin terkunci, SQL itu tidak mengubah apa pun secara efektif.
+   memerlukan SMTP untuk mengirim OTP setup. Sebaliknya, menurunkan `role`
+   saja (tanpa menyentuh `mfa_enabled`) juga tidak cukup: begitu `isAdmin`
+   jadi false, alur jatuh ke cabang login MFA biasa yang tetap menguji
+   `user.mfa_enabled` (masih 1) dan tetap mengirim OTP — kegagalan cuma
+   pindah dari cabang setup ke cabang login, bukan hilang. Ini persis kasus
+   setiap admin yang **sudah pernah** menyelesaikan setup wajib.
 
    Prosedur pemulihan yang **benar-benar bekerja** (didokumentasikan penuh di
    `DEPLOY.md` bagian "Troubleshooting — Admin terkunci karena SMTP"):
-   turunkan sementara role admin ke USER (MFA opsional untuk USER → login
-   langsung tanpa OTP), login, perbaiki akar masalah (biasanya SMTP), lalu
-   kembalikan role semula:
+   turunkan role admin ke USER **dan** nolkan `mfa_enabled` **sekaligus**
+   (satu statement), sehingga satu-satunya exit di `auth.js` yang
+   mengembalikan token tanpa OTP (`!user.mfa_enabled`, dievaluasi setelah
+   `isAdmin` sudah false) benar-benar tercapai; login; perbaiki akar masalah
+   (biasanya SMTP); lalu kembalikan role semula — ini otomatis memicu setup
+   wajib (OTP) lagi pada login berikutnya karena `mfa_enabled` masih 0,
+   sehingga sifat "wajib, tidak bisa dilewati" tetap terjaga:
    ```sql
-   UPDATE users SET role='USER' WHERE email='admin@example.com';   -- login normal, tanpa MFA
-   UPDATE users SET role='SUPERADMIN' WHERE email='admin@example.com';  -- kembalikan setelah pulih
+   UPDATE users SET role='USER', mfa_enabled=0 WHERE email='admin@example.com';  -- login normal, tanpa OTP
+   UPDATE users SET role='SUPERADMIN' WHERE email='admin@example.com';  -- kembalikan setelah pulih; memicu setup wajib lagi
    ```
 
 ## 8. Testing
