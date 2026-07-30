@@ -13,42 +13,133 @@ export class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export async function createAndSendChallenge(user, purpose) {
-  const code = generateOtpCode();
-  const hash = await hashSecret(code);
-  const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
-  const result = await query(
-    'INSERT INTO mfa_challenges (user_id, purpose, code_hash, expires_at) VALUES (?,?,?,?)',
-    [user.id, purpose, hash, expiresAt],
-  );
-  await sendOtpEmail(user.email, code);
-  return { challengeId: result.insertId, expiresInSeconds: OTP_EXPIRY_MS / 1000 };
+// Harus persis sama dgn ENUM kolom `purpose` di mfa_challenges (schema-delta).
+const VALID_PURPOSES = ['LOGIN', 'SETUP', 'ENABLE'];
+
+// Temuan #3: allowedPurposes adalah satu-satunya pagar yang mencegah "purpose
+// confusion" (mis. challenge ENABLE ditebus sbg LOGIN). undefined/string bikin
+// TypeError, [] bikin `IN ()` yg syntax error di MySQL -> 500 tak terduga.
+// Salah pakai di sini adalah bug pemanggil (route salah kirim whitelist),
+// bukan kesalahan input user -> lempar 500, bukan 400.
+function assertValidPurposes(allowedPurposes) {
+  const valid = Array.isArray(allowedPurposes)
+    && allowedPurposes.length > 0
+    && allowedPurposes.every((p) => VALID_PURPOSES.includes(p));
+  if (!valid) {
+    throw new ApiError(500, 'allowedPurposes tidak valid (bug pada pemanggil)');
+  }
 }
 
-export async function verifyChallenge({ challengeId, code, allowedPurposes }) {
-  if (!challengeId || !code) throw new ApiError(400, 'challengeId & code wajib');
+// Temuan #8: helper bersama verifyChallenge & resendChallenge — lookup by id
+// + whitelist purpose (di predikat SQL, bukan filter di JS) supaya challenge
+// dgn purpose di luar whitelist tidak pernah sampai terbaca sbg kandidat.
+async function loadChallenge(challengeId, allowedPurposes) {
+  assertValidPurposes(allowedPurposes);
   const placeholders = allowedPurposes.map(() => '?').join(',');
   const [challenge] = await query(
     `SELECT * FROM mfa_challenges WHERE id = ? AND purpose IN (${placeholders})`,
     [challengeId, ...allowedPurposes],
   );
+  return challenge || null;
+}
+
+export async function createAndSendChallenge(user, purpose) {
+  const code = generateOtpCode();
+  const hash = await hashSecret(code);
+  const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
+
+  // Insert DULU, baru kirim email (temuan #5): kalau pengiriman gagal, kita
+  // batalkan (consume) baris baru ini saja — challenge lama milik user (kalau
+  // fungsi ini dipanggil dari resendChallenge) belum disentuh sama sekali,
+  // jadi user tidak pernah berakhir tanpa satupun challenge yang bisa dipakai.
+  const inserted = await query(
+    'INSERT INTO mfa_challenges (user_id, purpose, code_hash, expires_at) VALUES (?,?,?,?)',
+    [user.id, purpose, hash, expiresAt],
+  );
+  const challengeId = inserted.insertId;
+
+  try {
+    await sendOtpEmail(user.email, code);
+  } catch (err) {
+    // Bersihkan baris yg kodenya gagal terkirim, supaya tidak jadi "challenge
+    // hantu" (ada row hidup di DB tapi tak seorang pun tahu kodenya).
+    await query('UPDATE mfa_challenges SET consumed_at = NOW() WHERE id = ?', [challengeId]).catch(() => {});
+    throw new ApiError(err.status || 503, err.message || 'Gagal mengirim kode verifikasi, coba lagi');
+  }
+
+  // Baru SEKARANG invalidate challenge lama user dgn purpose yg sama (temuan
+  // #4) — dilakukan SETELAH kode baru sukses terkirim, supaya tak pernah ada
+  // jendela waktu di mana user sudah kehilangan challenge lama tapi yang baru
+  // belum benar-benar terkirim. Tanpa langkah ini, login berulang mencetak
+  // banyak challenge hidup sekaligus, masing2 dgn jatah 5 percobaan sendiri —
+  // batas per-challenge jadi tak berarti (guess budget berlipat).
+  await query(
+    'UPDATE mfa_challenges SET consumed_at = NOW() WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL AND id != ?',
+    [user.id, purpose, challengeId],
+  );
+
+  return { challengeId, expiresInSeconds: OTP_EXPIRY_MS / 1000 };
+}
+
+export async function verifyChallenge({ challengeId, code, allowedPurposes }) {
+  if (!challengeId || !code) throw new ApiError(400, 'challengeId & code wajib');
+
+  const challenge = await loadChallenge(challengeId, allowedPurposes);
   if (!challenge || challenge.consumed_at) {
     throw new ApiError(400, 'Kode kedaluwarsa, minta kode baru');
   }
   if (isExpired(challenge.expires_at)) {
     throw new ApiError(400, 'Kode kedaluwarsa, minta kode baru');
   }
-  if (challenge.attempt_count >= OTP_MAX_ATTEMPTS) {
-    throw new ApiError(429, 'Terlalu banyak percobaan, minta kode baru');
+
+  // Temuan #1/#2: gerbang percobaan HARUS berupa UPDATE bersyarat, bukan
+  // baca-attempt_count-lalu-bandingkan-di-JS. Kalau kita cuma membandingkan
+  // snapshot yg dibaca di atas, N request verifyChallenge yg barengan semua
+  // melihat attempt_count yg sama SEBELUM salah satu sempat menambahnya —
+  // batas OTP_MAX_ATTEMPTS efektif jadi "5 + berapa pun yg barengan", lolos
+  // lintas proses PM2 sekalipun (persis skenario yg bikin kolom ini di DB,
+  // bukan Map in-memory). Di sini affectedRows dari DB yg jadi wasit.
+  // Increment terjadi SEBELUM bcrypt.compare, jadi verifikasi yg BERHASIL pun
+  // tetap memakan satu jatah percobaan — ini disengaja, jangan di-refund.
+  const gate = await query(
+    'UPDATE mfa_challenges SET attempt_count = attempt_count + 1 WHERE id = ? AND consumed_at IS NULL AND attempt_count < ?',
+    [challenge.id, OTP_MAX_ATTEMPTS],
+  );
+  if (!gate.affectedRows) {
+    // Gerbang gagal: baris sudah dikonsumsi ATAU jatah percobaan habis.
+    // Baca ulang sekali lagi hanya utk memilih pesan yg tepat (429 vs 400) —
+    // bukan utk keputusan keamanan, keputusan itu sudah final di UPDATE atomik di atas.
+    const [recheck] = await query(
+      'SELECT consumed_at, attempt_count FROM mfa_challenges WHERE id = ?', [challenge.id],
+    );
+    if (recheck && !recheck.consumed_at && recheck.attempt_count >= OTP_MAX_ATTEMPTS) {
+      throw new ApiError(429, 'Terlalu banyak percobaan, minta kode baru');
+    }
+    throw new ApiError(400, 'Kode kedaluwarsa, minta kode baru');
   }
 
   const ok = await verifySecret(String(code), challenge.code_hash);
   if (!ok) {
-    await query('UPDATE mfa_challenges SET attempt_count = attempt_count + 1 WHERE id = ?', [challenge.id]);
     throw new ApiError(401, 'Kode salah');
   }
-  await query('UPDATE mfa_challenges SET consumed_at = NOW() WHERE id = ?', [challenge.id]);
 
+  // Temuan #1/#2: klaim konsumsi juga lewat UPDATE bersyarat (affectedRows sbg
+  // wasit) — BUKAN dgn asumsi "consumed_at sudah dicek null di atas jadi pasti
+  // aman". Cek itu snapshot yg bisa basi: verify lain yg barengan bisa saja
+  // lolos gerbang percobaan + bcrypt lebih dulu & sudah mengklaim baris ini
+  // duluan. Tanpa gerbang atomik di sini, satu OTP bisa mencetak dua sesi.
+  const claim = await query(
+    'UPDATE mfa_challenges SET consumed_at = NOW() WHERE id = ? AND consumed_at IS NULL',
+    [challenge.id],
+  );
+  if (!claim.affectedRows) {
+    throw new ApiError(400, 'Kode sudah terpakai, minta kode baru');
+  }
+
+  // Status user dibaca ULANG (bukan dari objek/cache lama) setelah konsumsi
+  // berhasil diklaim — akun bisa saja di-nonaktifkan tepat di antara request
+  // dikirim dan challenge dikonsumsi; keputusan aktif/tidaknya harus pakai
+  // data seketika ini, bukan yg mungkin sudah basi.
   const [user] = await query('SELECT * FROM users WHERE id = ?', [challenge.user_id]);
   if (!user || user.status !== 'ACTIVE') throw new ApiError(403, 'Akun tidak aktif');
 
@@ -57,11 +148,8 @@ export async function verifyChallenge({ challengeId, code, allowedPurposes }) {
 
 export async function resendChallenge(challengeId, allowedPurposes) {
   if (!challengeId) throw new ApiError(400, 'challengeId wajib');
-  const placeholders = allowedPurposes.map(() => '?').join(',');
-  const [challenge] = await query(
-    `SELECT * FROM mfa_challenges WHERE id = ? AND purpose IN (${placeholders})`,
-    [challengeId, ...allowedPurposes],
-  );
+
+  const challenge = await loadChallenge(challengeId, allowedPurposes);
   if (!challenge || challenge.consumed_at) {
     throw new ApiError(400, 'Sesi verifikasi tidak valid, silakan ulangi dari awal');
   }
@@ -71,7 +159,11 @@ export async function resendChallenge(challengeId, allowedPurposes) {
   const [user] = await query('SELECT * FROM users WHERE id = ?', [challenge.user_id]);
   if (!user) throw new ApiError(404, 'User tidak ditemukan');
 
-  await query('UPDATE mfa_challenges SET consumed_at = NOW() WHERE id = ?', [challenge.id]);
+  // Temuan #5: JANGAN consume challenge lama di sini dulu. createAndSendChallenge
+  // yg akan meng-invalidate-nya (temuan #4) — tapi hanya SETELAH kode baru
+  // sukses terkirim (lihat komentar di sana). Kalau urutan dibalik (consume
+  // dulu baru kirim, spt versi lama file ini), kegagalan SMTP akan mendampar
+  // user tanpa satupun challenge yg bisa dipakai.
   return createAndSendChallenge(user, challenge.purpose);
 }
 
