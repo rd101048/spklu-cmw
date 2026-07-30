@@ -12,6 +12,11 @@
 -- opaque "<id>.<secret>" (lihat mfa.js: buildChallengeRef/parseChallengeRef),
 -- supaya id auto-increment saja tidak cukup utk menebak challenge user lain.
 
+-- Penting I2 (final whole-branch review): baris ALTER TABLE di bawah ini
+-- TIDAK punya guard idempoten (beda dgn kedua CREATE TABLE IF NOT EXISTS di
+-- bawahnya) — kalau file ini di-re-run pada DB yang sudah punya kolom
+-- `mfa_enabled`, MySQL/MariaDB akan error persis di baris ini dan skrip
+-- berhenti di situ (statement sesudahnya tidak sempat jalan pada run kedua).
 ALTER TABLE users ADD COLUMN mfa_enabled TINYINT(1) NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS mfa_challenges (
@@ -42,3 +47,21 @@ CREATE TABLE IF NOT EXISTS trusted_devices (
     REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_trusted_devices_user (user_id, expires_at)
 );
+
+-- =============================================
+-- Blok pemulihan (Important I2) — HANYA untuk database yang menerima versi
+-- file ini SEBELUM amandemen 2026-07-30 di atas (lihat komentar amandemen di
+-- awal file). Versi pra-amandemen membuat `mfa_challenges` TANPA kolom
+-- `ref_secret_hash`. Karena baris `CREATE TABLE IF NOT EXISTS mfa_challenges`
+-- di atas tidak akan mengubah tabel yang sudah ada (IF NOT EXISTS = no-op
+-- kalau tabel sudah ada, sekalipun definisinya beda), re-run file ini TIDAK
+-- memperbaiki DB yang sudah kadung punya `mfa_challenges` versi lama —
+-- setiap insert challenge (login/setup/enable admin) akan gagal di kolom
+-- NOT NULL yang tidak ada, dan setiap login admin akan 500.
+--
+-- Cara cek apakah DB Anda kena kondisi ini:
+--   DESCRIBE mfa_challenges;   -- kalau `ref_secret_hash` TIDAK muncul, jalankan blok di bawah.
+--
+-- Uncomment & jalankan HANYA kalau kondisi di atas terbukti benar:
+--
+-- ALTER TABLE mfa_challenges ADD COLUMN ref_secret_hash VARCHAR(255) NOT NULL AFTER code_hash;

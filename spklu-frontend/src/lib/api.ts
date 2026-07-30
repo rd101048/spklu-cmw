@@ -35,9 +35,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   // 401 global (audit H2): token kedaluwarsa -> bersihkan & kembali ke login,
   // jangan biarkan app tampak hidup tapi semua request diam-diam gagal.
   // Invariant yang menjaga ini aman: penolakan atas dasar isi request (mis.
-  // password salah di /user/me/password atau /user/me/mfa/disable) SELALU
-  // memakai 403 di backend, bukan 401 — jadi 401 di sini murni berarti sesi
-  // sudah tidak valid lagi, tanpa perlu pengecualian per-route.
+  // password salah di /user/me/password, /user/me/mfa/disable, atau kode OTP
+  // salah di /user/me/mfa/verify-enable) SELALU memakai 403 di backend,
+  // bukan 401 — jadi 401 di sini murni berarti sesi sudah tidak valid lagi,
+  // tanpa perlu pengecualian per-route.
   if (res.status === 401 && tokenStore.get() && !path.startsWith('/auth')) {
     tokenStore.clear();
     window.location.href = '/auth';

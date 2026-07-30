@@ -16,7 +16,7 @@ if (process.env.NODE_ENV === 'production') {
   // boleh mati hanya karena env MFA belum diisi (deploy bertahap). Kalau
   // kosong, endpoint kirim-OTP yang gagal akan melempar 503 (lihat mailer.js).
   if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) {
-    console.warn('[config] PERINGATAN: SMTP_HOST/SMTP_USER/SMTP_PASS belum di-set — MFA email OTP tidak akan bisa mengirim kode.');
+    console.warn('[config] PERINGATAN: SMTP_HOST/SMTP_USER/SMTP_PASS belum di-set — OTP MFA tidak bisa dikirim, dan karena MFA WAJIB untuk ADMIN/SUPERADMIN, SEMUA akun admin TIDAK AKAN BISA LOGIN sampai SMTP dikonfigurasi (lihat DEPLOY.md bagian Troubleshooting untuk pemulihan darurat).');
   }
 }
 

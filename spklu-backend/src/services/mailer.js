@@ -13,6 +13,11 @@ function getTransporter() {
     port: config.smtp.port,
     secure: config.smtp.port === 465,
     auth: { user: config.smtp.user, pass: config.smtp.pass },
+    // Tanpa timeout, host SMTP yang "reachable tapi hang" menahan request
+    // Express (dan koneksi pool DB-nya) selama menit-menitan (Important I5).
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
   });
   return transporter;
 }

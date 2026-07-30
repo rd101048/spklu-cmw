@@ -12,6 +12,9 @@ import { createAndSendChallenge, verifyChallenge } from '../services/mfaChalleng
 export const userRouter = Router();
 userRouter.use(authRequired);
 
+// Sama dengan ADMIN_ROLES di auth.js (dipakai untuk guard MFA-wajib di bawah).
+const ADMIN_ROLES = ['ADMIN', 'SUPERADMIN'];
+
 userRouter.get('/me', async (req, res, next) => {
   try {
     const [u] = await query(
@@ -52,6 +55,10 @@ userRouter.post('/me/password', async (req, res, next) => {
     }
     await query('UPDATE users SET password = ? WHERE id = ?',
       [await bcrypt.hash(newPw, 10), req.user.id]);
+    // Important I4: ganti password harus mencabut semua device "diingat" milik
+    // akun ini — tanpa ini, laptop yang dicuri + password lama yang sudah tak
+    // berlaku tetap punya cookie cmw_device valid dan bisa lewati OTP 30 hari.
+    await query('DELETE FROM trusted_devices WHERE user_id = ?', [req.user.id]);
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
@@ -180,6 +187,14 @@ userRouter.post('/me/mfa/verify-enable', async (req, res, next) => {
 
 userRouter.post('/me/mfa/disable', async (req, res, next) => {
   try {
+    // Minor: MFA wajib untuk ADMIN/SUPERADMIN (keputusan "wajib admin") —
+    // tanpa guard ini, admin bisa API-call mematikan MFA-nya sendiri, yang
+    // bertentangan dengan "wajib" dan jadi jebakan self-lockout kalau SMTP
+    // sedang bermasalah (auth.js memang memaksa setup ulang di login
+    // berikutnya, tapi mencegahnya di sini lebih aman & lebih jelas).
+    if (ADMIN_ROLES.includes(req.user.role)) {
+      return res.status(403).json({ error: 'MFA wajib untuk akun admin, tidak bisa dinonaktifkan' });
+    }
     // Sengaja minta password, BUKAN kode OTP: token sesi yang dicuri tidak
     // boleh cukup utk mematikan MFA korban.
     const { password } = req.body || {};
@@ -192,6 +207,10 @@ userRouter.post('/me/mfa/disable', async (req, res, next) => {
       return res.status(403).json({ error: 'Password salah' });
     }
     await query('UPDATE users SET mfa_enabled = 0 WHERE id = ?', [req.user.id]);
+    // Important I4: nonaktifkan MFA juga harus mencabut device "diingat" —
+    // opt-out MFA tidak boleh diam-diam meninggalkan cookie lama yang masih
+    // bisa dipakai untuk lewati OTP kalau MFA diaktifkan lagi nanti.
+    await query('DELETE FROM trusted_devices WHERE user_id = ?', [req.user.id]);
     res.json({ ok: true });
   } catch (err) { next(err); }
 });

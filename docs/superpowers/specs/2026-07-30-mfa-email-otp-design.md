@@ -191,9 +191,27 @@ langsung dianggap invalid (harus resend/login ulang), supaya OTP 6 digit
    dikonfirmasi ok, jadi item follow-up pasca-migrasi, bukan blocker.
 3. **SUPERADMIN TIDAK bisa force-reset MFA admin lain** — dikonfirmasi tidak
    perlu endpoint reset. Konsekuensi: kalau seorang admin kehilangan akses
-   ke emailnya sendiri, satu-satunya jalur pemulihan adalah manual lewat DB
-   (operator server set `mfa_enabled=0` langsung via SQL). Tidak ada endpoint
+   ke emailnya sendiri (atau SMTP produksi belum/tidak dikonfigurasi),
+   satu-satunya jalur pemulihan adalah manual lewat DB. Tidak ada endpoint
    API untuk ini di iterasi ini.
+
+   **KOREKSI (final whole-branch review, 2026-07-30):** versi sebelumnya dari
+   item ini menulis prosedurnya sebagai `UPDATE users SET mfa_enabled = 0`.
+   Itu SALAH dan tidak bekerja — `mfa_enabled = 0` adalah persis kondisi yang
+   memicu alur setup wajib untuk admin di `auth.js`
+   (`isAdmin && !user.mfa_enabled` → `createAndSendChallenge`), yang tetap
+   memerlukan SMTP untuk mengirim OTP setup. Kalau SMTP-lah yang jadi
+   penyebab admin terkunci, SQL itu tidak mengubah apa pun secara efektif.
+
+   Prosedur pemulihan yang **benar-benar bekerja** (didokumentasikan penuh di
+   `DEPLOY.md` bagian "Troubleshooting — Admin terkunci karena SMTP"):
+   turunkan sementara role admin ke USER (MFA opsional untuk USER → login
+   langsung tanpa OTP), login, perbaiki akar masalah (biasanya SMTP), lalu
+   kembalikan role semula:
+   ```sql
+   UPDATE users SET role='USER' WHERE email='admin@example.com';   -- login normal, tanpa MFA
+   UPDATE users SET role='SUPERADMIN' WHERE email='admin@example.com';  -- kembalikan setelah pulih
+   ```
 
 ## 8. Testing
 

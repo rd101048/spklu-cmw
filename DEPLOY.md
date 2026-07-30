@@ -62,14 +62,21 @@ sudo chown -R $USER:$USER spklu
 cd spklu
 ```
 
-Terapkan schema (satu kali):
+Terapkan schema (satu kali, urut sesuai nomor):
 ```bash
 sudo mysql < schema.sql                       # tabel awal
 sudo mysql < spklu-backend/db/schema-delta.sql # motor_profiles, enums, settings
 sudo mysql spklu_db < spklu-backend/db/indexes-audit.sql  # index performa
 sudo mysql spklu_db < spklu-backend/db/schema-delta-2.sql # audit log remote-write parameter (Part B)
 sudo mysql spklu_db < spklu-backend/db/schema-delta-3.sql # nomor HP unik (security review)
+sudo mysql spklu_db < spklu-backend/db/schema-delta-4.sql # (lihat isi file utk detail)
+sudo mysql spklu_db < spklu-backend/db/schema-delta-5.sql # MFA email OTP: kolom users.mfa_enabled + tabel mfa_challenges/trusted_devices
 ```
+
+> **Wajib delta-5**: `routes/user.js` (`GET /me`) men-select kolom
+> `mfa_enabled` di setiap request user terautentikasi. Kalau `schema-delta-5.sql`
+> belum diterapkan, seluruh app (bukan cuma MFA) 500 untuk SEMUA user begitu
+> mereka login. Jangan lewati file ini.
 
 ### 1.4 Buat DB user dedicated
 
@@ -102,7 +109,17 @@ nano .env
 - `JWT_SECRET=<output dari gen-jwt-secret.mjs, ≥32 char>`
 - `CORS_ORIGIN=https://domain-anda` (atau `http://IP_VPS` kalau belum ada domain)
 
-**Backend akan REFUSE START** kalau salah satu tidak dipenuhi.
+**Backend akan REFUSE START** kalau salah satu di atas tidak dipenuhi.
+
+**Wajib juga (tapi TIDAK fail-fast — lihat Troubleshooting di bawah) — SMTP untuk MFA:**
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`
+
+MFA (OTP email) **wajib** untuk role ADMIN/SUPERADMIN dan tidak bisa
+dilewati. Backend sengaja TIDAK menolak start hanya karena SMTP kosong
+(supaya deploy bertahap tidak mematikan backend yang sudah jalan), tapi
+kalau SMTP kosong, **setiap login ADMIN/SUPERADMIN akan gagal** karena kode
+OTP tidak bisa dikirim. Isi SMTP_* di `.env` sebelum go-live — lihat
+`.env.production.example` untuk formatnya.
 
 ### 1.6 Update `device_key` di DB
 
@@ -294,6 +311,40 @@ Checklist final:
 - [ ] Sesi selesai → saldo user berkurang sesuai biaya, refund tercatat di log
 - [ ] Reconciler bekerja: matikan simulator/Pi paksa saat sesi jalan, tunggu ~90
       detik, sesi otomatis di-close, refund akurat
+
+---
+
+## Troubleshooting — Admin terkunci karena SMTP
+
+MFA wajib untuk ADMIN/SUPERADMIN dan tidak ada endpoint API untuk
+mem-bypass-nya (keputusan desain, lihat spec §7 item 3). Kalau `SMTP_*`
+belum/tidak terkonfigurasi dengan benar, **setiap** login admin akan gagal
+dengan 503 "SMTP belum dikonfigurasi" — termasuk admin yang sebelumnya sudah
+bisa login, karena JWT disimpan di `sessionStorage` (hilang saat browser
+ditutup) dan setiap login baru dievaluasi ulang dari nol.
+
+**Pemulihan yang BENAR-BENAR bekerja** — turunkan sementara role admin yang
+terkunci jadi USER (MFA opsional untuk USER, jadi login langsung berhasil
+tanpa OTP), login, lalu naikkan lagi setelah SMTP diperbaiki:
+
+```sql
+-- 1) turunkan sementara supaya bisa login tanpa OTP:
+UPDATE users SET role='USER' WHERE email='admin@example.com';
+-- 2) login normal di aplikasi (tanpa MFA, karena sekarang role USER)
+-- 3) perbaiki SMTP_* di .env, lalu pm2 restart spklu-backend
+-- 4) kembalikan role setelah SMTP terbukti bekerja:
+UPDATE users SET role='SUPERADMIN' WHERE email='admin@example.com';
+```
+
+**Kenapa BUKAN `UPDATE users SET mfa_enabled = 0`:** ini adalah prosedur yang
+sebelumnya tertulis di spec (§7 item 3) sebagai jalur darurat, tapi itu keliru
+dan tidak bekerja — `mfa_enabled = 0` justru **persis kondisi** yang memicu
+alur setup wajib untuk admin di `auth.js` (`isAdmin && !user.mfa_enabled` →
+`createAndSendChallenge`), yang tetap butuh SMTP untuk mengirim OTP setup.
+Menjalankan SQL itu tidak mengubah apa pun secara efektif: admin tetap
+diminta OTP (kali ini untuk setup, bukan login) dan tetap gagal di 503 yang
+sama. Prosedur di atas (turunkan role) adalah satu-satunya yang benar-benar
+melewati MFA, karena MFA hanya wajib untuk ADMIN/SUPERADMIN, bukan USER.
 
 ---
 

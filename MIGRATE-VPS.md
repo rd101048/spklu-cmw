@@ -47,7 +47,9 @@ sudo mysqldump spklu_db > ~/spklu-migrate-$(date +%F).sql
 cat /opt/spklu/spklu-backend/.env
 ```
 Catat isinya di tempat aman (password manager, bukan chat/notes biasa):
-`DB_PASSWORD`, `JWT_SECRET`, `CORS_ORIGIN`, `NODE_ENV`.
+`DB_PASSWORD`, `JWT_SECRET`, `CORS_ORIGIN`, `NODE_ENV`, dan
+`SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM` (dipakai MFA
+email OTP — wajib untuk login ADMIN/SUPERADMIN, lihat catatan di Bagian C).
 
 > **Penting soal `JWT_SECRET`**: kalau dipindah apa adanya, semua token login
 > yang aktif sekarang tetap valid di VPS baru (user tidak perlu login ulang
@@ -93,11 +95,28 @@ sudo mysql -e "CREATE DATABASE spklu_db CHARACTER SET utf8mb4;"
 sudo mysql spklu_db < ~/spklu-migrate-2026-XX-XX.sql   # dump dari Bagian B.1
 ```
 
+> **PENTING — terapkan delta setelah dump, jangan lewati:** dump produksi
+> yang di-restore di atas dibuat **sebelum** `schema-delta-5.sql` (MFA email
+> OTP) pernah diterapkan ke VPS lama. Restore dump saja TIDAK memberi kolom
+> `users.mfa_enabled` maupun tabel `mfa_challenges`/`trusted_devices` — dan
+> karena `routes/user.js` (`GET /me`) men-select `mfa_enabled` di setiap
+> request user terautentikasi, tanpa langkah ini **seluruh app 500 untuk
+> semua user**, bukan cuma yang pakai MFA. Setelah restore dump, cek delta
+> mana saja yang lebih baru dari dump (bandingkan tanggal dump dengan
+> `spklu-backend/db/schema-delta-*.sql`) dan terapkan semuanya secara urut —
+> minimal `schema-delta-5.sql`:
+> ```bash
+> sudo mysql spklu_db < /opt/spklu/spklu-backend/db/schema-delta-5.sql
+> ```
+
 Lanjutkan sisanya sesuai `DEPLOY.md`:
 - **Tahap 1.4** — buat DB user dedicated (boleh pakai password sama seperti
   lama, atau generate baru — tidak berpengaruh ke data)
-- **Tahap 1.5** — isi `.env`: pakai nilai yang dicatat di Bagian B.2. Untuk
-  `CORS_ORIGIN`, isi domain/IP **baru**.
+- **Tahap 1.5** — isi `.env`: pakai nilai yang dicatat di Bagian B.2 —
+  termasuk `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM` (MFA
+  wajib untuk ADMIN/SUPERADMIN; tanpa SMTP terisi, semua login admin gagal —
+  lihat `DEPLOY.md` bagian Troubleshooting). Untuk `CORS_ORIGIN`, isi
+  domain/IP **baru**.
 - **Lewati Tahap 1.6** (device_key) — sudah ikut di dump database, tidak
   perlu di-generate ulang
 - **Tahap 1.7 – 3.4** — install dependency, PM2, build frontend, Nginx,
