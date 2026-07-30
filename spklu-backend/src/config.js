@@ -11,6 +11,13 @@ if (process.env.NODE_ENV === 'production') {
     console.error(`[config] FATAL: env produksi belum di-set: ${missing.join(', ')}`);
     process.exit(1);
   }
+
+  // SMTP sengaja TIDAK fail-fast: backend production yang sudah jalan tidak
+  // boleh mati hanya karena env MFA belum diisi (deploy bertahap). Kalau
+  // kosong, endpoint kirim-OTP yang gagal akan melempar 503 (lihat mailer.js).
+  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    console.warn('[config] PERINGATAN: SMTP_HOST/SMTP_USER/SMTP_PASS belum di-set — MFA email OTP tidak akan bisa mengirim kode.');
+  }
 }
 
 export const config = {
@@ -28,6 +35,13 @@ export const config = {
   jwtSecret: process.env.JWT_SECRET || 'dev-only-secret',
   jwtExpires: process.env.JWT_EXPIRES || '7d',
   corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  smtp: {
+    host: process.env.SMTP_HOST || '',
+    port: Number(process.env.SMTP_PORT || 587),
+    user: process.env.SMTP_USER || '',
+    pass: process.env.SMTP_PASS || '',
+    from: process.env.SMTP_FROM || 'CMW Charge <no-reply@cmwcharge.local>',
+  },
   // Konstanta hardware fleet (lihat spec): 3 channel & 7 kW per mesin
   maxChannelsPerMachine: 3,
   machinePowerKw: 7,

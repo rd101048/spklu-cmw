@@ -1,0 +1,43 @@
+// Pengiriman OTP via email (Gmail SMTP/nodemailer). Di luar production,
+// kalau SMTP_* belum di-set (dev lokal), kode dicetak ke console alih-alih
+// dikirim — supaya alur MFA tetap bisa dites tanpa akun email sungguhan.
+import nodemailer from 'nodemailer';
+import { config } from '../config.js';
+
+let transporter = null;
+function getTransporter() {
+  if (transporter) return transporter;
+  if (!config.smtp.host || !config.smtp.user || !config.smtp.pass) return null;
+  transporter = nodemailer.createTransport({
+    host: config.smtp.host,
+    port: config.smtp.port,
+    secure: config.smtp.port === 465,
+    auth: { user: config.smtp.user, pass: config.smtp.pass },
+  });
+  return transporter;
+}
+
+export function buildOtpEmail(code) {
+  return {
+    subject: 'Kode verifikasi CMW Charge',
+    text: `Kode verifikasi Anda: ${code}\n\nBerlaku 5 menit. Jangan bagikan kode ini ke siapa pun.`,
+    html: `<p>Kode verifikasi Anda:</p>`
+      + `<p style="font-size:28px;font-weight:700;letter-spacing:4px">${code}</p>`
+      + `<p>Berlaku 5 menit. Jangan bagikan kode ini ke siapa pun.</p>`,
+  };
+}
+
+export async function sendOtpEmail(to, code) {
+  const { subject, text, html } = buildOtpEmail(code);
+  const t = getTransporter();
+  if (!t) {
+    if (process.env.NODE_ENV === 'production') {
+      const err = new Error('SMTP belum dikonfigurasi — kode OTP tidak bisa dikirim');
+      err.status = 503;
+      throw err;
+    }
+    console.warn(`[mailer] SMTP belum di-set (dev) — kode OTP untuk ${to}: ${code}`);
+    return;
+  }
+  await t.sendMail({ from: config.smtp.from, to, subject, text, html });
+}
