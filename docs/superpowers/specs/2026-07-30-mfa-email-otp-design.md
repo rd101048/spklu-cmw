@@ -215,3 +215,25 @@ langsung dianggap invalid (harus resend/login ulang), supaya OTP 6 digit
 - OTP tidak bisa ditebak brute-force (habis dalam 5x percobaan/challenge, kedaluwarsa 5 menit).
 - Kode OTP & trusted-device token tersimpan ter-hash di DB, bukan plaintext.
 - `npm test` tetap hijau, tidak ada regresi ke alur login non-MFA.
+
+## 10. Revisi pasca security review Task 4 (2026-07-30)
+
+Security review pada implementasi `mfaChallenges.js` menemukan dua hal yang
+mengubah desain di atas:
+
+1. **`challengeId` bukan angka, tapi token opaque `"<id>.<secret>"`.**
+   Desain awal (§2) mengirim `challengeId` numerik ke client. Karena
+   `verifyChallenge` menentukan user DARI challenge (belum ada sesi saat OTP
+   login), id numerik yang mudah ditebak berarti penyerang bisa menyasar
+   challenge milik admin lain: menghabiskan 5 percobaan korban (lockout), dan
+   berpeluang 5:1.000.000 mengambil sesi korban. Mitigasi: tambah kolom
+   `mfa_challenges.ref_secret_hash`; server mengembalikan `"<id>.<secret>"` dan
+   memverifikasi secret sebelum menyentuh baris. Pola ini sama dengan cookie
+   trusted-device. Dikonfirmasi user: pakai token acak.
+
+2. **Batas 5 percobaan & single-use harus atomik di DB, bukan check-then-set.**
+   Membaca `attempt_count`/`consumed_at` lalu menulis setelah `bcrypt.compare`
+   (~100 ms) membuat batas tidak berlaku pada request konkuren — termasuk antar
+   instance PM2, yang justru alasan counter disimpan di DB. Mitigasi:
+   `UPDATE ... WHERE attempt_count < ?` dan `UPDATE ... SET consumed_at = NOW()
+   WHERE consumed_at IS NULL`, dengan `affectedRows` sebagai gerbangnya.

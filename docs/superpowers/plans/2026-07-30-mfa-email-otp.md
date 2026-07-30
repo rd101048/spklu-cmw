@@ -21,6 +21,21 @@
 - **SMTP tidak boleh fail-fast di production** (keputusan user 2026-07-30): backend
   production yang sedang berjalan tidak boleh menolak boot karena `SMTP_*` kosong.
   Warn-only di `config.js`; kegagalan kirim OTP muncul sebagai 503 dari `mailer.js`.
+- **`challengeId` adalah token opaque, BUKAN angka auto-increment** (keputusan user
+  2026-07-30, hasil security review Task 4). Formatnya string `"<id>.<secret>"` —
+  pola identik dengan cookie trusted-device (`buildDeviceCookieValue`). Alasannya:
+  kalau client cukup mengirim `id` numerik, penyerang bisa menebak `challengeId`
+  milik admin lain, menghabiskan 5 percobaan OTP korban (lockout) dan berpeluang
+  mengambil sesi korban — karena `verifyChallenge` menentukan user DARI challenge,
+  bukan dari sesi pemanggil. Implikasi yang berlaku di SEMUA task:
+  - Tabel `mfa_challenges` punya kolom `ref_secret_hash` (secret di-hash, bukan plaintext).
+  - `createAndSendChallenge`/`resendChallenge` mengembalikan `challengeId` berupa
+    string opaque itu, bukan `result.insertId` mentah.
+  - `verifyChallenge`/`resendChallenge` memparse ref, cari baris by id, lalu WAJIB
+    verifikasi secret terhadap `ref_secret_hash` sebelum melakukan apa pun.
+    Ref yang formatnya salah / secret tidak cocok = ditolak seperti challenge invalid,
+    dan TIDAK boleh menambah `attempt_count` baris milik orang lain.
+  - Tipe di frontend: `challengeId: string` (bukan `number`).
 
 ---
 
@@ -381,9 +396,9 @@ git commit -m "feat: mailer.js — kirim OTP via SMTP, fallback console-log di d
 - Consumes: semua export `mfa.js` (Task 2), `sendOtpEmail` dari `mailer.js` (Task 3), `query` dari `../db.js`
 - Produces (dipakai Task 6 & Task 7):
   - `class ApiError extends Error` dengan `.status`
-  - `createAndSendChallenge(user, purpose): Promise<{challengeId: number, expiresInSeconds: number}>`
+  - `createAndSendChallenge(user, purpose): Promise<{challengeId: string, expiresInSeconds: number}>`
   - `verifyChallenge({challengeId, code, allowedPurposes}): Promise<{user: object, purpose: string}>` — throw `ApiError` kalau invalid/expired/salah/kena limit
-  - `resendChallenge(challengeId, allowedPurposes): Promise<{challengeId: number, expiresInSeconds: number}>`
+  - `resendChallenge(challengeId, allowedPurposes): Promise<{challengeId: string, expiresInSeconds: number}>`
   - `findTrustedDevice(userId, cookieValue): Promise<object | null>`
   - `touchTrustedDevice(deviceId): Promise<void>`
   - `issueTrustedDeviceCookie(res, userId, userAgent): Promise<void>` — set cookie `cmw_device` + insert baris `trusted_devices`
@@ -727,13 +742,13 @@ curl -s -X POST http://localhost:3001/api/auth/login \
   -H "content-type: application/json" \
   -d '{"identifier":"<email_admin_dev>","password":"<password_dev>"}'
 ```
-Expected: HTTP 202, body `{"mfaSetupRequired":true,"challengeId":<n>,"expiresInSeconds":300}`. Cek terminal server — karena `SMTP_*` belum di-set di `.env` dev, akan tercetak log `[mailer] SMTP belum di-set (dev) — kode OTP untuk <email>: <6 digit>`. Catat kode itu.
+Expected: HTTP 202, body `{"mfaSetupRequired":true,"challengeId":"<ref>","expiresInSeconds":300}`. Cek terminal server — karena `SMTP_*` belum di-set di `.env` dev, akan tercetak log `[mailer] SMTP belum di-set (dev) — kode OTP untuk <email>: <6 digit>`. Catat kode itu.
 
-Run (ganti `<challengeId>` dan `<kode>` dari hasil di atas):
+Run (ganti `<ref>` dan `<kode>` dari hasil di atas):
 ```bash
 curl -s -X POST http://localhost:3001/api/auth/mfa/verify \
   -H "content-type: application/json" \
-  -d '{"challengeId":<challengeId>,"code":"<kode>","rememberDevice":true}'
+  -d '{"challengeId":"<ref>","code":"<kode>","rememberDevice":true}'
 ```
 Expected: `{"token":"...","user":{...,"mfaEnabled":true}}`, dan header response memuat `Set-Cookie: cmw_device=...`.
 
@@ -846,12 +861,12 @@ Run server (`npm start`), lalu (ganti `<token>` dengan JWT hasil login USER dev)
 curl -s -X POST http://localhost:3001/api/user/me/mfa/enable \
   -H "authorization: Bearer <token>"
 ```
-Expected: `{"challengeId":<n>,"expiresInSeconds":300}`, kode tercetak di log server (dev, SMTP belum diset).
+Expected: `{"challengeId":"<ref>","expiresInSeconds":300}`, kode tercetak di log server (dev, SMTP belum diset).
 
 ```bash
 curl -s -X POST http://localhost:3001/api/user/me/mfa/verify-enable \
   -H "authorization: Bearer <token>" -H "content-type: application/json" \
-  -d '{"challengeId":<challengeId>,"code":"<kode>"}'
+  -d '{"challengeId":"<ref>","code":"<kode>"}'
 ```
 Expected: `{"ok":true}`.
 
@@ -891,10 +906,10 @@ git commit -m "feat: self-service enable/disable MFA untuk user biasa"
 **Interfaces:**
 - Produces (dipakai Task 9 & 10):
   - `User.mfaEnabled: boolean` (baru)
-  - `type LoginResult = { status: 'ok'; user: User } | { status: 'mfaRequired' | 'mfaSetupRequired'; challengeId: number; expiresInSeconds: number }`
+  - `type LoginResult = { status: 'ok'; user: User } | { status: 'mfaRequired' | 'mfaSetupRequired'; challengeId: string; expiresInSeconds: number }`
   - `useAuth().login(identifier, password): Promise<LoginResult>` — **ganti tipe return**, dulu `Promise<User>`
-  - `useAuth().verifyMfa(challengeId: number, code: string, rememberDevice: boolean): Promise<User>`
-  - `useAuth().resendMfa(challengeId: number): Promise<{challengeId: number; expiresInSeconds: number}>`
+  - `useAuth().verifyMfa(challengeId: string, code: string, rememberDevice: boolean): Promise<User>`
+  - `useAuth().resendMfa(challengeId: string): Promise<{challengeId: string; expiresInSeconds: number}>`
 
 - [ ] **Step 1: `types.ts` — tambah field & tipe baru**
 
@@ -915,7 +930,7 @@ export interface User {
 
 export type LoginResult =
   | { status: 'ok'; user: User }
-  | { status: 'mfaRequired' | 'mfaSetupRequired'; challengeId: number; expiresInSeconds: number };
+  | { status: 'mfaRequired' | 'mfaSetupRequired'; challengeId: string; expiresInSeconds: number };
 ```
 
 - [ ] **Step 2: `api.ts` — kirim cookie cross-request**
@@ -949,8 +964,8 @@ interface AuthState {
   loading: boolean;
   login: (identifier: string, password: string) => Promise<LoginResult>;
   register: (data: { name: string; email: string; phone?: string; password: string }) => Promise<User>;
-  verifyMfa: (challengeId: number, code: string, rememberDevice: boolean) => Promise<User>;
-  resendMfa: (challengeId: number) => Promise<{ challengeId: number; expiresInSeconds: number }>;
+  verifyMfa: (challengeId: string, code: string, rememberDevice: boolean) => Promise<User>;
+  resendMfa: (challengeId: string) => Promise<{ challengeId: string; expiresInSeconds: number }>;
   logout: () => void;
   refresh: () => Promise<void>;
 }
@@ -987,21 +1002,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = async (identifier: string, password: string): Promise<LoginResult> => {
     const res = await api.post<
       { token: string; user: User }
-      | { mfaRequired: true; challengeId: number; expiresInSeconds: number }
-      | { mfaSetupRequired: true; challengeId: number; expiresInSeconds: number }
+      | { mfaRequired: true; challengeId: string; expiresInSeconds: number }
+      | { mfaSetupRequired: true; challengeId: string; expiresInSeconds: number }
     >('/auth/login', { identifier, password });
     if ('mfaRequired' in res) return { status: 'mfaRequired', challengeId: res.challengeId, expiresInSeconds: res.expiresInSeconds };
     if ('mfaSetupRequired' in res) return { status: 'mfaSetupRequired', challengeId: res.challengeId, expiresInSeconds: res.expiresInSeconds };
     return { status: 'ok', user: applySession(res) };
   };
 
-  const verifyMfa = async (challengeId: number, code: string, rememberDevice: boolean) => {
+  const verifyMfa = async (challengeId: string, code: string, rememberDevice: boolean) => {
     const res = await api.post<{ token: string; user: User }>('/auth/mfa/verify', { challengeId, code, rememberDevice });
     return applySession(res);
   };
 
-  const resendMfa = (challengeId: number) =>
-    api.post<{ challengeId: number; expiresInSeconds: number }>('/auth/mfa/resend', { challengeId });
+  const resendMfa = (challengeId: string) =>
+    api.post<{ challengeId: string; expiresInSeconds: number }>('/auth/mfa/resend', { challengeId });
 
   const register = async (data: { name: string; email: string; phone?: string; password: string }) => {
     const res = await api.post<{ token: string; user: User }>('/auth/register', data);
@@ -1049,7 +1064,7 @@ git commit -m "feat(frontend): lib auth mendukung alur MFA (login/verifyMfa/rese
 Di `spklu-frontend/src/pages/AuthPage.tsx`, tambah import `useAuth` sudah ada — tambah destructure `verifyMfa, resendMfa`. Ubah bagian state (setelah baris `const [pending, setPending] = useState<PendingRegister | null>(null);`):
 
 ```tsx
-  const [mfa, setMfa] = useState<{ challengeId: number; setup: boolean; expiresAt: number } | null>(null);
+  const [mfa, setMfa] = useState<{ challengeId: string; setup: boolean; expiresAt: number } | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [remember, setRemember] = useState(true);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -1234,7 +1249,7 @@ import { Modal, ConfirmDialog } from '../../components/overlay';
 Tambah state setelah `const [logoutConfirm, setLogoutConfirm] = useState(false);`:
 
 ```tsx
-  const [mfaChallengeId, setMfaChallengeId] = useState<number | null>(null);
+  const [mfaChallengeId, setMfaChallengeId] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [disablePw, setDisablePw] = useState('');
   const [disableOpen, setDisableOpen] = useState(false);
@@ -1247,7 +1262,7 @@ Tambah handler setelah `changePassword`:
   const startEnableMfa = async () => {
     setMsg(null); setMfaBusy(true);
     try {
-      const r = await api.post<{ challengeId: number }>('/user/me/mfa/enable');
+      const r = await api.post<{ challengeId: string }>('/user/me/mfa/enable');
       setMfaChallengeId(r.challengeId);
     } catch (err) {
       setMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Gagal memulai aktivasi' });
