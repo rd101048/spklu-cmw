@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, useEffect, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../lib/auth';
@@ -8,8 +8,14 @@ import { CurrentLine } from '../components/energy';
 
 interface PendingRegister { name: string; email: string; phone?: string; password: string }
 
+// Tantangan MFA aktif setelah login mengembalikan status selain 'ok'.
+// challengeId disimpan apa adanya (string opaque "<id>.<secret>") — jangan pernah
+// di-log atau ditampilkan, karena secret di dalamnya yang mencegah orang lain
+// menebak/menyerang tantangan OTP milik user lain.
+interface MfaChallenge { challengeId: string; setup: boolean }
+
 export default function AuthPage() {
-  const { login, register } = useAuth();
+  const { login, register, verifyMfa, resendMfa } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [error, setError] = useState('');
@@ -18,6 +24,18 @@ export default function AuthPage() {
   const [showPw2, setShowPw2] = useState(false);
   const [tncOpen, setTncOpen] = useState(false);
   const [pending, setPending] = useState<PendingRegister | null>(null);
+  const [mfa, setMfa] = useState<MfaChallenge | null>(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [remember, setRemember] = useState(true);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  // Hitung mundur cooldown resend 60 detik; interval dibersihkan tiap render
+  // berikutnya dan saat unmount supaya tidak ada timer bocor.
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setTimeout(() => setResendCooldown((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -27,8 +45,16 @@ export default function AuthPage() {
     if (mode === 'login') {
       setBusy(true);
       try {
-        await login(String(f.get('identifier')), String(f.get('password')));
-        navigate('/', { replace: true });
+        const result = await login(String(f.get('identifier')), String(f.get('password')));
+        if (result.status === 'ok') {
+          navigate('/', { replace: true });
+        } else {
+          // mfaRequired atau mfaSetupRequired: JANGAN navigasi — tunggu kode OTP
+          // diverifikasi dulu. Ini titik yang dulunya bocor (login() diabaikan).
+          setMfa({ challengeId: result.challengeId, setup: result.status === 'mfaSetupRequired' });
+          setOtpCode('');
+          setResendCooldown(60);
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Terjadi kesalahan');
       } finally {
@@ -70,6 +96,39 @@ export default function AuthPage() {
     }
   };
 
+  const submitOtp = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!mfa) return;
+    setError('');
+    setBusy(true);
+    try {
+      await verifyMfa(mfa.challengeId, otpCode, remember);
+      navigate('/', { replace: true });
+    } catch (err) {
+      // 401 (kode salah) atau 400 (tantangan habis/kedaluwarsa) sama-sama
+      // tampil sebagai error inline — backend tidak menghapus sesi/redirect
+      // untuk endpoint /auth/*, jadi form ini tetap bisa dipakai ulang.
+      setError(err instanceof Error ? err.message : 'Kode salah, silakan coba lagi');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResend = async () => {
+    if (!mfa || resendCooldown > 0) return;
+    setError('');
+    try {
+      const r = await resendMfa(mfa.challengeId);
+      // challengeId BARU dari resend harus dipakai untuk verify/resend
+      // berikutnya — yang lama sudah tidak berlaku.
+      setMfa({ ...mfa, challengeId: r.challengeId });
+      setOtpCode('');
+      setResendCooldown(60);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengirim ulang kode');
+    }
+  };
+
   const eyeButton = (shown: boolean, toggle: () => void, label: string) => (
     <button
       type="button"
@@ -105,6 +164,67 @@ export default function AuthPage() {
         </div>
 
         <div className="rounded-card bg-white/85 p-7 shadow-raise backdrop-blur-xl">
+          {mfa ? (
+            <>
+              {/* Layar OTP — tidak ada cara untuk menutup/lewati saat mfa.setup true
+                  (admin dipaksa aktifkan 2FA); untuk mfaRequired biasa pun tidak ada
+                  tombol batal, karena login belum benar-benar selesai sampai verifikasi lolos. */}
+              <h2 className="mb-1 font-display text-[17px] font-bold text-ink-900">
+                {mfa.setup ? 'Aktifkan verifikasi 2 langkah' : 'Masukkan kode verifikasi'}
+              </h2>
+              <p className="mb-5 text-sm text-ink-400">
+                {mfa.setup
+                  ? 'Akun admin wajib menggunakan verifikasi 2 langkah. Kode 6 digit sudah dikirim ke email Anda.'
+                  : 'Kode 6 digit sudah dikirim ke email Anda. Masukkan untuk melanjutkan.'}
+              </p>
+              <form onSubmit={submitOtp} className="flex flex-col gap-4">
+                <Field
+                  label="Kode OTP"
+                  name="otp"
+                  required
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  minLength={6}
+                  maxLength={6}
+                  placeholder="123456"
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                />
+                <label className="flex min-h-[44px] items-center gap-2 text-[13px] font-medium text-ink-600">
+                  <input
+                    type="checkbox"
+                    checked={remember}
+                    onChange={(e) => setRemember(e.target.checked)}
+                    className="h-4 w-4 rounded border-line accent-cmw-600"
+                  />
+                  Ingat perangkat ini selama 30 hari
+                </label>
+                {error && (
+                  <p className="rounded-control bg-danger-50 px-4 py-3 text-[13px] font-semibold text-danger-700" role="alert">
+                    {error}
+                  </p>
+                )}
+                <Button
+                  type="submit"
+                  variant="energy"
+                  loading={busy}
+                  className="shine w-full"
+                  disabled={otpCode.length !== 6}
+                >
+                  Verifikasi
+                </Button>
+                <button
+                  type="button"
+                  onClick={handleResend}
+                  disabled={resendCooldown > 0}
+                  className="min-h-[44px] cursor-pointer rounded-control text-center text-[13px] font-semibold text-cmw-700 transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:text-ink-300 disabled:hover:bg-transparent"
+                >
+                  {resendCooldown > 0 ? `Kirim ulang kode (${resendCooldown}s)` : 'Kirim ulang kode'}
+                </button>
+              </form>
+            </>
+          ) : (
+          <>
           {/* Tab login/daftar dengan garis arus sebagai indikator */}
           <div className="mb-6 grid grid-cols-2 gap-1" role="tablist">
             {(['login', 'register'] as const).map((m) => (
@@ -156,6 +276,8 @@ export default function AuthPage() {
               {mode === 'login' ? 'Masuk' : 'Buat akun'}
             </Button>
           </form>
+          </>
+          )}
         </div>
 
         <p className="mt-6 text-center text-xs font-medium text-ink-400">
