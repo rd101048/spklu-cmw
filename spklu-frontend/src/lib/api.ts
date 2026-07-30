@@ -34,7 +34,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const json = await res.json().catch(() => ({}));
   // 401 global (audit H2): token kedaluwarsa -> bersihkan & kembali ke login,
   // jangan biarkan app tampak hidup tapi semua request diam-diam gagal.
-  if (res.status === 401 && tokenStore.get() && !path.startsWith('/auth')) {
+  // Kecualikan /user/me/mfa/disable: 401 di sana berarti "password salah"
+  // (bisnis, bukan sesi kedaluwarsa) — jangan sampai itu memaksa logout dan
+  // menggagalkan Task 10 (modal harus tetap terbuka, error tampil inline).
+  if (
+    res.status === 401 && tokenStore.get() && !path.startsWith('/auth') &&
+    path !== '/user/me/mfa/disable'
+  ) {
     tokenStore.clear();
     window.location.href = '/auth';
   }

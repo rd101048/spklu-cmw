@@ -3,7 +3,7 @@ import { LogOut } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { api } from '../../lib/api';
 import { Button, Card, Field } from '../../components/ui';
-import { ConfirmDialog } from '../../components/overlay';
+import { Modal, ConfirmDialog } from '../../components/overlay';
 
 export default function Profile() {
   const { user, logout, refresh } = useAuth();
@@ -11,6 +11,12 @@ export default function Profile() {
   const [busyProfile, setBusyProfile] = useState(false);
   const [busyPass, setBusyPass] = useState(false);
   const [logoutConfirm, setLogoutConfirm] = useState(false);
+  // challengeId adalah string opaque "<id>.<secret>" — jangan pernah dilog atau dirender.
+  const [mfaChallengeId, setMfaChallengeId] = useState<string | null>(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [disablePw, setDisablePw] = useState('');
+  const [disableOpen, setDisableOpen] = useState(false);
+  const [mfaBusy, setMfaBusy] = useState(false);
 
   const initials = (user?.fullName || '?')
     .split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase();
@@ -39,6 +45,49 @@ export default function Profile() {
     } catch (err) {
       setMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Gagal mengubah password' });
     } finally { setBusyPass(false); }
+  };
+
+  // Reset seluruh state tantangan OTP — dipakai saat modal ditutup manual
+  // agar tantangan setengah-jalan tidak menyangkut ke percobaan berikutnya.
+  const closeEnableMfa = () => { setMfaChallengeId(null); setOtpCode(''); };
+  const closeDisableMfa = () => { setDisableOpen(false); setDisablePw(''); };
+
+  const startEnableMfa = async () => {
+    setMsg(null); setMfaBusy(true);
+    try {
+      const r = await api.post<{ challengeId: string }>('/user/me/mfa/enable');
+      setMfaChallengeId(r.challengeId);
+    } catch (err) {
+      // 409 = MFA sudah aktif di akun ini (mis. tab lain baru saja mengaktifkannya).
+      setMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Gagal memulai aktivasi verifikasi 2 langkah' });
+    } finally { setMfaBusy(false); }
+  };
+
+  const confirmEnableMfa = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!mfaChallengeId) return;
+    setMfaBusy(true);
+    try {
+      await api.post('/user/me/mfa/verify-enable', { challengeId: mfaChallengeId, code: otpCode });
+      closeEnableMfa();
+      await refresh();
+      setMsg({ kind: 'ok', text: 'Verifikasi 2 langkah aktif.' });
+    } catch (err) {
+      setMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Kode verifikasi salah atau sudah kedaluwarsa' });
+    } finally { setMfaBusy(false); }
+  };
+
+  const confirmDisableMfa = async () => {
+    setMfaBusy(true);
+    try {
+      await api.post('/user/me/mfa/disable', { password: disablePw });
+      closeDisableMfa();
+      await refresh();
+      setMsg({ kind: 'ok', text: 'Verifikasi 2 langkah dinonaktifkan.' });
+    } catch (err) {
+      // 401 = password salah — modal tetap terbuka agar user bisa coba lagi.
+      setMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Password salah' });
+    } finally { setMfaBusy(false); }
   };
 
   return (
@@ -80,6 +129,20 @@ export default function Profile() {
         </form>
       </Card>
 
+      <Card className="rise-in" style={{ animationDelay: '150ms' }}>
+        <h2 className="mb-1 font-display text-[15px] font-bold">Verifikasi 2 langkah</h2>
+        <p className="mb-4 text-sm text-ink-400">
+          {user?.mfaEnabled
+            ? 'Aktif — setiap login dari perangkat baru akan diminta kode dari email Anda.'
+            : 'Belum aktif — aktifkan untuk lapisan keamanan tambahan saat login.'}
+        </p>
+        {user?.mfaEnabled ? (
+          <Button variant="danger" onClick={() => setDisableOpen(true)}>Nonaktifkan</Button>
+        ) : (
+          <Button onClick={startEnableMfa} loading={mfaBusy}>Aktifkan verifikasi 2 langkah</Button>
+        )}
+      </Card>
+
       <Button variant="danger" onClick={() => setLogoutConfirm(true)} className="rise-in" style={{ animationDelay: '180ms' }}>
         <LogOut size={16} /> Keluar
       </Button>
@@ -93,6 +156,30 @@ export default function Profile() {
         confirmLabel="Ya, keluar"
         danger
       />
+
+      <Modal open={mfaChallengeId !== null} onClose={closeEnableMfa} title="Masukkan kode verifikasi">
+        <p className="mb-4 text-sm text-ink-600">Kode 6 digit sudah dikirim ke <b>{user?.email}</b>.</p>
+        <form onSubmit={confirmEnableMfa} className="flex flex-col gap-4">
+          <Field
+            label="Kode OTP" name="otp" required inputMode="numeric" minLength={6} maxLength={6}
+            value={otpCode} onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          />
+          <Button type="submit" loading={mfaBusy} disabled={otpCode.length !== 6}>Verifikasi & aktifkan</Button>
+        </form>
+      </Modal>
+
+      <Modal open={disableOpen} onClose={closeDisableMfa} title="Nonaktifkan verifikasi 2 langkah">
+        <p className="mb-4 text-sm text-ink-600">Masukkan password akun Anda untuk konfirmasi.</p>
+        <div className="flex flex-col gap-4">
+          <Field
+            label="Password" name="pw" type="password" required autoComplete="current-password"
+            value={disablePw} onChange={(e) => setDisablePw(e.target.value)}
+          />
+          <Button variant="danger" loading={mfaBusy} disabled={!disablePw} onClick={confirmDisableMfa}>
+            Nonaktifkan
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }
