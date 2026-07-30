@@ -3,6 +3,11 @@ import bcrypt from 'bcryptjs';
 import { query } from '../db.js';
 import { authRequired } from '../auth/jwt.js';
 import { paginate } from './helpers.js';
+// ApiError TIDAK diimpor: ApiError sudah membawa .status sendiri, jadi cukup
+// diteruskan via next(err) ke error handler terpusat (app.js) — menangkapnya
+// di sini utk res.json(err.message) pernah jadi temuan security review (bisa
+// membocorkan pesan 500/SMTP internal ke klien), sengaja tidak diulangi.
+import { createAndSendChallenge, verifyChallenge } from '../services/mfaChallenges.js';
 
 export const userRouter = Router();
 userRouter.use(authRequired);
@@ -10,11 +15,11 @@ userRouter.use(authRequired);
 userRouter.get('/me', async (req, res, next) => {
   try {
     const [u] = await query(
-      'SELECT id, email, phone, full_name, username, balance, role, status, created_at FROM users WHERE id = ?',
+      'SELECT id, email, phone, full_name, username, balance, role, status, mfa_enabled, created_at FROM users WHERE id = ?',
       [req.user.id],
     );
     if (!u) return res.status(404).json({ error: 'User tidak ditemukan' });
-    res.json({ ...u, balance: Number(u.balance) });
+    res.json({ ...u, balance: Number(u.balance), mfa_enabled: Boolean(u.mfa_enabled) });
   } catch (err) { next(err); }
 });
 
@@ -118,6 +123,57 @@ userRouter.get('/notifications', async (req, res, next) => {
 userRouter.post('/notifications/read', async (req, res, next) => {
   try {
     await query('UPDATE notifications SET is_read = 1 WHERE user_id = ?', [req.user.id]);
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+// MFA opsional untuk user biasa: aktifkan butuh konfirmasi kepemilikan email
+// via OTP (purpose ENABLE); nonaktifkan butuh re-entry password (bukan OTP),
+// supaya sesi yang dicuri tidak bisa mematikan MFA korban.
+userRouter.post('/me/mfa/enable', async (req, res, next) => {
+  try {
+    const [u] = await query('SELECT * FROM users WHERE id = ?', [req.user.id]);
+    if (!u) return res.status(404).json({ error: 'User tidak ditemukan' });
+    if (u.mfa_enabled) return res.status(409).json({ error: 'MFA sudah aktif' });
+    const { challengeId, expiresInSeconds } = await createAndSendChallenge(u, 'ENABLE');
+    res.json({ challengeId, expiresInSeconds });
+  } catch (err) { next(err); }
+});
+
+userRouter.post('/me/mfa/verify-enable', async (req, res, next) => {
+  try {
+    // challengeId adalah token opaque "<id>.<secret>" — diteruskan apa adanya
+    // ke verifyChallenge, TIDAK di-Number()-kan, TIDAK pernah di-log.
+    const { challengeId, code } = req.body || {};
+    // allowedPurposes HANYA ['ENABLE']: challenge LOGIN/SETUP tidak boleh bisa
+    // dipakai utk menyalakan MFA di sini, dan sebaliknya (lihat H di rencana
+    // verifikasi) challenge ENABLE tidak boleh bisa dipakai utk login.
+    const { user, purpose } = await verifyChallenge({
+      challengeId, code, allowedPurposes: ['ENABLE'],
+    });
+    // verifyChallenge mengembalikan baris `users` pemilik challenge — WAJIB
+    // dicek sama dgn caller sebelum menulis apa pun. Tanpa ini, caller X bisa
+    // menebak/mengirim challengeId milik user lain & menyalakan MFA mereka
+    // (atau lebih buruk, memanfaatkan alur ini utk aksi atas nama user lain).
+    if (user.id !== req.user.id) return res.status(403).json({ error: 'Challenge bukan milik akun ini' });
+    if (purpose !== 'ENABLE') return res.status(400).json({ error: 'Challenge tidak valid untuk aksi ini' });
+    await query('UPDATE users SET mfa_enabled = 1 WHERE id = ?', [req.user.id]);
+    // Jangan pernah res.json(user) — baris itu berisi password hash.
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+userRouter.post('/me/mfa/disable', async (req, res, next) => {
+  try {
+    // Sengaja minta password, BUKAN kode OTP: token sesi yang dicuri tidak
+    // boleh cukup utk mematikan MFA korban.
+    const { password } = req.body || {};
+    if (!password) return res.status(400).json({ error: 'Password wajib untuk menonaktifkan MFA' });
+    const [u] = await query('SELECT password FROM users WHERE id = ?', [req.user.id]);
+    if (!u || !(await bcrypt.compare(password, u.password))) {
+      return res.status(401).json({ error: 'Password salah' });
+    }
+    await query('UPDATE users SET mfa_enabled = 0 WHERE id = ?', [req.user.id]);
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
