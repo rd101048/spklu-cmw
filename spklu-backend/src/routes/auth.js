@@ -4,7 +4,7 @@ import { query } from '../db.js';
 import { signToken } from '../auth/jwt.js';
 import {
   createAndSendChallenge, verifyChallenge, resendChallenge,
-  findTrustedDevice, touchTrustedDevice, issueTrustedDeviceCookie, ApiError,
+  findTrustedDevice, touchTrustedDevice, issueTrustedDeviceCookie,
 } from '../services/mfaChallenges.js';
 
 export const authRouter = Router();
@@ -51,9 +51,15 @@ authRouter.post('/register', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// Login dengan email ATAU phone. Cabang MFA (spec 2026-07-30):
-// 1. Device dikenali (cookie cmw_device valid) -> lewati OTP, seperti biasa.
-// 2. Admin/superadmin belum pernah setup MFA -> wajib setup (mfaSetupRequired).
+// Login dengan email ATAU phone. Cabang MFA (spec 2026-07-30, §7 item 3):
+// 1. Admin/superadmin belum pernah setup MFA -> wajib setup (mfaSetupRequired),
+//    DIEVALUASI DULU sebelum cookie trusted-device dilihat sama sekali. Ini
+//    satu-satunya cara reset darurat (operator set mfa_enabled=0 via SQL saat
+//    admin kehilangan akses email, spec §7 item 3) benar-benar memaksa setup
+//    ulang — kalau cookie dicek lebih dulu, admin yang di-reset tapi masih
+//    pegang cookie lama akan lolos tanpa OTP sama sekali, dan "tidak bisa
+//    dilewati" jadi bohong justru di skenario yang menciptakan kolom ini.
+// 2. Device dikenali (cookie cmw_device valid) -> lewati OTP, seperti biasa.
 // 3. mfa_enabled true & device baru -> minta OTP (mfaRequired).
 // 4. User biasa tanpa MFA aktif -> login langsung, TIDAK ada perubahan perilaku.
 authRouter.post('/login', async (req, res, next) => {
@@ -74,19 +80,20 @@ authRouter.post('/login', async (req, res, next) => {
     }
     if (user.status !== 'ACTIVE') return res.status(403).json({ error: 'Akun dinonaktifkan' });
 
+    const isAdmin = ADMIN_ROLES.includes(user.role);
+
+    if (isAdmin && !user.mfa_enabled) {
+      const { challengeId, expiresInSeconds } = await createAndSendChallenge(user, 'SETUP');
+      return res.status(202).json({ mfaSetupRequired: true, challengeId, expiresInSeconds });
+    }
+
     const trusted = await findTrustedDevice(user.id, req.cookies?.cmw_device);
     if (trusted) {
       await touchTrustedDevice(trusted.id);
       return res.json({ token: signToken(user), user: publicUser(user) });
     }
 
-    const isAdmin = ADMIN_ROLES.includes(user.role);
-
     if (!user.mfa_enabled) {
-      if (isAdmin) {
-        const { challengeId, expiresInSeconds } = await createAndSendChallenge(user, 'SETUP');
-        return res.status(202).json({ mfaSetupRequired: true, challengeId, expiresInSeconds });
-      }
       return res.json({ token: signToken(user), user: publicUser(user) });
     }
 
@@ -105,16 +112,20 @@ authRouter.post('/mfa/verify', async (req, res, next) => {
 
     if (purpose === 'SETUP') {
       await query('UPDATE users SET mfa_enabled = 1 WHERE id = ?', [user.id]);
+      // Mutasi lokal di sini murni supaya publicUser() di bawah langsung
+      // melaporkan mfaEnabled: true tanpa SELECT kedua — objek `user` ini
+      // tidak dipakai lagi setelah response ini dikirim.
       user.mfa_enabled = 1;
     }
-    if (rememberDevice) {
+    // Spec §7 item 1 (keputusan dikonfirmasi user): setup wajib admin (purpose
+    // SETUP) otomatis dianggap "diingat" 30 hari, sama seperti rememberDevice
+    // manual — device ini baru saja membuktikan kepemilikan email admin, jadi
+    // owner memutuskan itu cukup utk earn trusted-device tanpa checkbox.
+    if (rememberDevice || purpose === 'SETUP') {
       await issueTrustedDeviceCookie(res, user.id, req.headers['user-agent']);
     }
     res.json({ token: signToken(user), user: publicUser(user) });
-  } catch (err) {
-    if (err instanceof ApiError) return res.status(err.status).json({ error: err.message });
-    next(err);
-  }
+  } catch (err) { next(err); }
 });
 
 // Kirim ulang OTP untuk challenge yang sama (login atau setup).
@@ -123,8 +134,5 @@ authRouter.post('/mfa/resend', async (req, res, next) => {
     const { challengeId } = req.body || {};
     const result = await resendChallenge(challengeId, ['LOGIN', 'SETUP']);
     res.json(result);
-  } catch (err) {
-    if (err instanceof ApiError) return res.status(err.status).json({ error: err.message });
-    next(err);
-  }
+  } catch (err) { next(err); }
 });
