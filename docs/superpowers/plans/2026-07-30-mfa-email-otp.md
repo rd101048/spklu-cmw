@@ -410,6 +410,15 @@ Task 6 Step 2 & Task 8 Step 1 lewat `curl` terhadap DB dev yang sungguhan.
 
 - [ ] **Step 1: Implementasi**
 
+> ⚠️ **SNIPPET DI BAWAH SUDAH TIDAK BERLAKU — JANGAN DIPAKAI SEBAGAI ACUAN.**
+> Task 4 sudah selesai dan hasil akhirnya BERBEDA dari snippet ini setelah 2
+> putaran security review. Yang berlaku adalah kode nyata di
+> `spklu-backend/src/services/mfaChallenges.js` + Global Constraints di atas:
+> `challengeId` adalah token opaque `"<id>.<secret>"` (BUKAN `result.insertId`),
+> gate `attempt_count`/`consumed_at` memakai conditional UPDATE + `affectedRows`
+> (BUKAN check-then-set), dan secret ref diverifikasi SEBELUM attempt-gate.
+> Snippet ini disimpan hanya sebagai jejak historis.
+
 ```js
 // Orkestrasi MFA yang menyentuh DB + email — dipakai bersama oleh auth.js
 // (login) dan user.js (self-enable), supaya logika verifikasi OTP tidak
