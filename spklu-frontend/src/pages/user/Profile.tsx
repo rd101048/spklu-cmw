@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { LogOut } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { Button, Card, Field } from '../../components/ui';
 import { Modal, ConfirmDialog } from '../../components/overlay';
 
@@ -20,6 +20,16 @@ export default function Profile() {
 
   const initials = (user?.fullName || '?')
     .split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+
+  // Salah satu modal MFA sedang terbuka: pesan `msg` dirender di dalam modal
+  // (lihat di bawah) supaya tidak tersembunyi di balik overlay blur, dan TIDAK
+  // dobel-render di paragraf level halaman.
+  const mfaModalOpen = mfaChallengeId !== null || disableOpen;
+  const msgBanner = msg && (
+    <p className={`rounded-control px-4 py-3 text-[13px] font-semibold ${msg.kind === 'ok' ? 'bg-energy-50 text-energy-700' : 'bg-danger-50 text-danger-700'}`} role="alert">
+      {msg.text}
+    </p>
+  );
 
   const saveProfile = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -59,6 +69,8 @@ export default function Profile() {
       setMfaChallengeId(r.challengeId);
     } catch (err) {
       // 409 = MFA sudah aktif di akun ini (mis. tab lain baru saja mengaktifkannya).
+      // Sinkronkan kartu ke kenyataan server alih-alih membiarkannya basi.
+      if (err instanceof ApiError && err.status === 409) await refresh();
       setMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Gagal memulai aktivasi verifikasi 2 langkah' });
     } finally { setMfaBusy(false); }
   };
@@ -66,7 +78,7 @@ export default function Profile() {
   const confirmEnableMfa = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!mfaChallengeId) return;
-    setMfaBusy(true);
+    setMsg(null); setMfaBusy(true);
     try {
       await api.post('/user/me/mfa/verify-enable', { challengeId: mfaChallengeId, code: otpCode });
       closeEnableMfa();
@@ -78,14 +90,14 @@ export default function Profile() {
   };
 
   const confirmDisableMfa = async () => {
-    setMfaBusy(true);
+    setMsg(null); setMfaBusy(true);
     try {
       await api.post('/user/me/mfa/disable', { password: disablePw });
       closeDisableMfa();
       await refresh();
       setMsg({ kind: 'ok', text: 'Verifikasi 2 langkah dinonaktifkan.' });
     } catch (err) {
-      // 401 = password salah — modal tetap terbuka agar user bisa coba lagi.
+      // 403 = password salah — modal tetap terbuka agar user bisa coba lagi.
       setMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Password salah' });
     } finally { setMfaBusy(false); }
   };
@@ -105,11 +117,7 @@ export default function Profile() {
         </div>
       </button>
 
-      {msg && (
-        <p className={`rounded-control px-4 py-3 text-[13px] font-semibold ${msg.kind === 'ok' ? 'bg-energy-50 text-energy-700' : 'bg-danger-50 text-danger-700'}`} role="alert">
-          {msg.text}
-        </p>
-      )}
+      {!mfaModalOpen && msgBanner}
 
       <Card className="rise-in" style={{ animationDelay: '60ms' }}>
         <h2 className="mb-4 font-display text-[15px] font-bold">Data akun</h2>
@@ -159,6 +167,7 @@ export default function Profile() {
 
       <Modal open={mfaChallengeId !== null} onClose={closeEnableMfa} title="Masukkan kode verifikasi">
         <p className="mb-4 text-sm text-ink-600">Kode 6 digit sudah dikirim ke <b>{user?.email}</b>.</p>
+        {mfaChallengeId !== null && msgBanner && <div className="mb-4">{msgBanner}</div>}
         <form onSubmit={confirmEnableMfa} className="flex flex-col gap-4">
           <Field
             label="Kode OTP" name="otp" required inputMode="numeric" minLength={6} maxLength={6}
@@ -170,15 +179,16 @@ export default function Profile() {
 
       <Modal open={disableOpen} onClose={closeDisableMfa} title="Nonaktifkan verifikasi 2 langkah">
         <p className="mb-4 text-sm text-ink-600">Masukkan password akun Anda untuk konfirmasi.</p>
-        <div className="flex flex-col gap-4">
+        {disableOpen && msgBanner && <div className="mb-4">{msgBanner}</div>}
+        <form onSubmit={(e) => { e.preventDefault(); confirmDisableMfa(); }} className="flex flex-col gap-4">
           <Field
             label="Password" name="pw" type="password" required autoComplete="current-password"
             value={disablePw} onChange={(e) => setDisablePw(e.target.value)}
           />
-          <Button variant="danger" loading={mfaBusy} disabled={!disablePw} onClick={confirmDisableMfa}>
+          <Button type="submit" variant="danger" loading={mfaBusy} disabled={!disablePw}>
             Nonaktifkan
           </Button>
-        </div>
+        </form>
       </Modal>
     </div>
   );

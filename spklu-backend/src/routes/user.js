@@ -44,7 +44,11 @@ userRouter.post('/me/password', async (req, res, next) => {
     }
     const [u] = await query('SELECT password FROM users WHERE id = ?', [req.user.id]);
     if (!u || !(await bcrypt.compare(oldPw, u.password))) {
-      return res.status(401).json({ error: 'Password lama salah' });
+      // 403, bukan 401: caller SUDAH terautentikasi (authRequired lolos di atas),
+      // ini penolakan atas dasar isi request (password lama salah), bukan sesi
+      // tidak valid. 401 wajib tetap eksklusif utk "sesi tidak lagi valid" agar
+      // handler global 401 di frontend (api.ts) bisa dipercaya tanpa pengecualian.
+      return res.status(403).json({ error: 'Password lama salah' });
     }
     await query('UPDATE users SET password = ? WHERE id = ?',
       [await bcrypt.hash(newPw, 10), req.user.id]);
@@ -160,7 +164,18 @@ userRouter.post('/me/mfa/verify-enable', async (req, res, next) => {
     await query('UPDATE users SET mfa_enabled = 1 WHERE id = ?', [req.user.id]);
     // Jangan pernah res.json(user) — baris itu berisi password hash.
     res.json({ ok: true });
-  } catch (err) { next(err); }
+  } catch (err) {
+    // verifyChallenge (dipakai bersama dgn alur LOGIN di auth.js) melempar 401
+    // utk "Kode salah" — itu status yg benar di alur login (caller belum
+    // terautentikasi). Di route INI caller sudah lolos authRequired di atas,
+    // jadi kode salah adalah penolakan bisnis atas request yg sudah
+    // terautentikasi, sama seperti password salah di /me/password &
+    // /me/mfa/disable — diterjemahkan ke 403 di sini (bukan di mfaChallenges.js,
+    // supaya alur login tetap memakai 401 apa adanya) agar 401 tetap eksklusif
+    // utk "sesi tidak lagi valid" bagi handler global di frontend (api.ts).
+    if (err && err.status === 401) return res.status(403).json({ error: err.message });
+    next(err);
+  }
 });
 
 userRouter.post('/me/mfa/disable', async (req, res, next) => {
@@ -171,7 +186,10 @@ userRouter.post('/me/mfa/disable', async (req, res, next) => {
     if (!password) return res.status(400).json({ error: 'Password wajib untuk menonaktifkan MFA' });
     const [u] = await query('SELECT password FROM users WHERE id = ?', [req.user.id]);
     if (!u || !(await bcrypt.compare(password, u.password))) {
-      return res.status(401).json({ error: 'Password salah' });
+      // 403, bukan 401: caller SUDAH terautentikasi, ini penolakan atas dasar
+      // isi request (password salah), bukan sesi tidak valid — lihat komentar
+      // sejenis di /me/password. 401 dicadangkan khusus utk sesi kedaluwarsa.
+      return res.status(403).json({ error: 'Password salah' });
     }
     await query('UPDATE users SET mfa_enabled = 0 WHERE id = ?', [req.user.id]);
     res.json({ ok: true });
