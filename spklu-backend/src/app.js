@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import { config } from './config.js';
 import { authRouter } from './routes/auth.js';
@@ -17,7 +18,8 @@ export const app = express();
 // membaca X-Forwarded-For asli milik tiap klien.
 app.set('trust proxy', 1);
 app.use(helmet());
-app.use(cors({ origin: config.corsOrigin }));
+app.use(cors({ origin: config.corsOrigin, credentials: true }));
+app.use(cookieParser());
 app.use(express.json({ limit: '64kb' }));
 
 // Rate limit endpoint sensitif (audit M2): brute-force login & spam register/topup.
