@@ -6,6 +6,7 @@ import { sendOtpEmail } from './mailer.js';
 import {
   generateOtpCode, hashSecret, verifySecret, isExpired,
   generateDeviceLookupId, generateDeviceSecret, buildDeviceCookieValue, parseDeviceCookieValue,
+  generateChallengeSecret, buildChallengeRef, parseChallengeRef,
   OTP_EXPIRY_MS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_MS, DEVICE_TRUST_MS,
 } from './mfa.js';
 
@@ -33,19 +34,45 @@ function assertValidPurposes(allowedPurposes) {
 // Temuan #8: helper bersama verifyChallenge & resendChallenge — lookup by id
 // + whitelist purpose (di predikat SQL, bukan filter di JS) supaya challenge
 // dgn purpose di luar whitelist tidak pernah sampai terbaca sbg kandidat.
-async function loadChallenge(challengeId, allowedPurposes) {
+//
+// Security review putaran ke-2 (Important 2): challengeId yg diterima dari
+// request adalah token opaque "<id>.<secret>" (buildChallengeRef), BUKAN id
+// auto-increment mentah. Alasan: kalau client cukup kirim angka, penyerang
+// bisa menebak id korban (N±k) dan menguras 5 jatah percobaannya, lalu 401
+// vs 400 jadi oracle keberhasilan tebakan. Di sini ref diparse & secretnya
+// diverifikasi terhadap ref_secret_hash SEBELUM baris dianggap valid sama
+// sekali — jadi tebakan id + secret sembarang gagal di titik ini, SEBELUM
+// gerbang attempt_count di verifyChallenge sempat tersentuh.
+async function loadChallenge(challengeRef, allowedPurposes) {
   assertValidPurposes(allowedPurposes);
+
+  // Ref berformat salah ditolak duluan, tanpa query DB sama sekali — tidak
+  // ada cara utk membedakan "format salah" dari "row tak ada" lewat timing.
+  const parsed = parseChallengeRef(challengeRef);
+  if (!parsed) return null;
+
   const placeholders = allowedPurposes.map(() => '?').join(',');
   const [challenge] = await query(
     `SELECT * FROM mfa_challenges WHERE id = ? AND purpose IN (${placeholders})`,
-    [challengeId, ...allowedPurposes],
+    [parsed.id, ...allowedPurposes],
   );
-  return challenge || null;
+  if (!challenge) return null;
+
+  // Inti fix: cek secret di SINI, sebelum caller (verifyChallenge) sempat
+  // menyentuh gerbang attempt_count. Kalau urutan dibalik, penyerang yg
+  // menebak id korban + secret asal2an tetap berhasil membakar jatah
+  // percobaan korban walau secretnya salah — persis serangan yg mau dicegah.
+  const secretOk = await verifySecret(parsed.secret, challenge.ref_secret_hash);
+  if (!secretOk) return null;
+
+  return challenge;
 }
 
 export async function createAndSendChallenge(user, purpose) {
   const code = generateOtpCode();
   const hash = await hashSecret(code);
+  const refSecret = generateChallengeSecret();
+  const refSecretHash = await hashSecret(refSecret);
   const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
 
   // Insert DULU, baru kirim email (temuan #5): kalau pengiriman gagal, kita
@@ -53,10 +80,11 @@ export async function createAndSendChallenge(user, purpose) {
   // fungsi ini dipanggil dari resendChallenge) belum disentuh sama sekali,
   // jadi user tidak pernah berakhir tanpa satupun challenge yang bisa dipakai.
   const inserted = await query(
-    'INSERT INTO mfa_challenges (user_id, purpose, code_hash, expires_at) VALUES (?,?,?,?)',
-    [user.id, purpose, hash, expiresAt],
+    'INSERT INTO mfa_challenges (user_id, purpose, code_hash, ref_secret_hash, expires_at) VALUES (?,?,?,?,?)',
+    [user.id, purpose, hash, refSecretHash, expiresAt],
   );
   const challengeId = inserted.insertId;
+  const challengeRef = buildChallengeRef(challengeId, refSecret);
 
   try {
     await sendOtpEmail(user.email, code);
@@ -64,7 +92,10 @@ export async function createAndSendChallenge(user, purpose) {
     // Bersihkan baris yg kodenya gagal terkirim, supaya tidak jadi "challenge
     // hantu" (ada row hidup di DB tapi tak seorang pun tahu kodenya).
     await query('UPDATE mfa_challenges SET consumed_at = NOW() WHERE id = ?', [challengeId]).catch(() => {});
-    throw new ApiError(err.status || 503, err.message || 'Gagal mengirim kode verifikasi, coba lagi');
+    // err berasal dari nodemailer (lib pihak ketiga) — .status bisa berupa
+    // apa saja yg truthy dan bukan integer HTTP valid, jadi divalidasi dulu.
+    const status = Number.isInteger(err.status) ? err.status : 503;
+    throw new ApiError(status, err.message || 'Gagal mengirim kode verifikasi, coba lagi');
   }
 
   // Baru SEKARANG invalidate challenge lama user dgn purpose yg sama (temuan
@@ -73,12 +104,21 @@ export async function createAndSendChallenge(user, purpose) {
   // belum benar-benar terkirim. Tanpa langkah ini, login berulang mencetak
   // banyak challenge hidup sekaligus, masing2 dgn jatah 5 percobaan sendiri —
   // batas per-challenge jadi tak berarti (guess budget berlipat).
+  //
+  // "id < ?" (BUKAN "id != ?"): dua resend yg diklik dobel & barengan (temuan
+  // security review putaran ke-2) masing2 insert baris baru lalu menjalankan
+  // UPDATE ini. Dgn "!=", A (id1) menginvalidate id2 milik B, dan B (id2)
+  // menginvalidate id1 milik A — HASIL: user kehilangan KEDUANYA, dua email
+  // terkirim tapi tak satupun kode berfungsi. Karena id monoton naik, "<"
+  // membuat si INSERT yg lebih baru (id lebih besar) selalu meng-invalidate
+  // yg lebih lama, dan tak pernah sebaliknya — utk interleaving apa pun,
+  // hasil akhirnya SELALU tepat satu baris LOGIN yg hidup: yg id-nya terbesar.
   await query(
-    'UPDATE mfa_challenges SET consumed_at = NOW() WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL AND id != ?',
+    'UPDATE mfa_challenges SET consumed_at = NOW() WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL AND id < ?',
     [user.id, purpose, challengeId],
   );
 
-  return { challengeId, expiresInSeconds: OTP_EXPIRY_MS / 1000 };
+  return { challengeId: challengeRef, expiresInSeconds: OTP_EXPIRY_MS / 1000 };
 }
 
 export async function verifyChallenge({ challengeId, code, allowedPurposes }) {

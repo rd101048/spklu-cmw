@@ -40,6 +40,27 @@ export function parseDeviceCookieValue(value) {
   return { lookupId: parts[0], secret: parts[1] };
 }
 
+// challengeId opaque token (keputusan 2026-07-30): "<id>.<secret>", pola sama
+// persis dgn cookie trusted-device. Secret disimpan ter-hash di kolom
+// ref_secret_hash — bukan bisa ditebak dari id auto-increment saja.
+export function generateChallengeSecret() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+export function buildChallengeRef(id, secret) {
+  return `${id}.${secret}`;
+}
+
+export function parseChallengeRef(ref) {
+  if (!ref || typeof ref !== 'string') return null;
+  const parts = ref.split('.');
+  if (parts.length !== 2) return null;
+  const [idPart, secret] = parts;
+  if (!idPart || !secret) return null;
+  if (!/^[1-9]\d*$/.test(idPart)) return null;
+  return { id: Number(idPart), secret };
+}
+
 export function isExpired(dateLike) {
   return new Date(dateLike).getTime() < Date.now();
 }

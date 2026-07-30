@@ -4,6 +4,7 @@ import {
   generateOtpCode, hashSecret, verifySecret,
   generateDeviceLookupId, generateDeviceSecret,
   buildDeviceCookieValue, parseDeviceCookieValue, isExpired,
+  generateChallengeSecret, buildChallengeRef, parseChallengeRef,
   OTP_EXPIRY_MS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_MS, DEVICE_TRUST_MS,
 } from '../src/services/mfa.js';
 
@@ -45,6 +46,34 @@ test('parseDeviceCookieValue: format tidak valid -> null', () => {
 test('isExpired: bandingkan ke waktu sekarang', () => {
   assert.equal(isExpired(new Date(Date.now() - 1000)), true);
   assert.equal(isExpired(new Date(Date.now() + 60_000)), false);
+});
+
+test('generateChallengeSecret: 32 byte hex, unik', () => {
+  const a = generateChallengeSecret();
+  const b = generateChallengeSecret();
+  assert.notEqual(a, b);
+  assert.match(a, /^[0-9a-f]{64}$/);
+});
+
+test('buildChallengeRef/parseChallengeRef: roundtrip, id sbg number', () => {
+  const ref = buildChallengeRef(42, 'deadbeef');
+  assert.equal(ref, '42.deadbeef');
+  const parsed = parseChallengeRef(ref);
+  assert.deepEqual(parsed, { id: 42, secret: 'deadbeef' });
+  assert.equal(typeof parsed.id, 'number');
+});
+
+test('parseChallengeRef: bentuk tidak valid -> null', () => {
+  assert.equal(parseChallengeRef(undefined), null);
+  assert.equal(parseChallengeRef(null), null);
+  assert.equal(parseChallengeRef(123), null);
+  assert.equal(parseChallengeRef(''), null);
+  assert.equal(parseChallengeRef('tanpatitik'), null);
+  assert.equal(parseChallengeRef('abc.xyz'), null);
+  assert.equal(parseChallengeRef('-1.abc'), null);
+  assert.equal(parseChallengeRef('1.2.3'), null);
+  assert.equal(parseChallengeRef('1.'), null);
+  assert.equal(parseChallengeRef('.abc'), null);
 });
 
 test('konstanta waktu sesuai spec', () => {
