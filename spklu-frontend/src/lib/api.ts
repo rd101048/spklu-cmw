@@ -24,6 +24,7 @@ export const tokenStore = {
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(BASE + path, {
     method,
+    credentials: 'include',
     headers: {
       'content-type': 'application/json',
       ...(tokenStore.get() ? { authorization: `Bearer ${tokenStore.get()}` } : {}),

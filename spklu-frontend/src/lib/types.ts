@@ -7,7 +7,12 @@ export interface User {
   balance: number;
   role: 'USER' | 'ADMIN' | 'SUPERADMIN';
   status: string;
+  mfaEnabled: boolean;
 }
+
+export type LoginResult =
+  | { status: 'ok'; user: User }
+  | { status: 'mfaRequired' | 'mfaSetupRequired'; challengeId: string; expiresInSeconds: number };
 
 export interface Location {
   id: number;
