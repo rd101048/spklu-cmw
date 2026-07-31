@@ -230,18 +230,24 @@ export async function touchTrustedDevice(deviceId) {
   await query('UPDATE trusted_devices SET last_seen_at = NOW() WHERE id = ?', [deviceId]);
 }
 
-export async function issueTrustedDeviceCookie(res, userId, userAgent) {
+export async function issueTrustedDeviceCookie(req, res, userId) {
   const lookupId = generateDeviceLookupId();
   const secret = generateDeviceSecret();
   const hash = await hashSecret(secret);
   const expiresAt = new Date(Date.now() + DEVICE_TRUST_MS);
   await query(
     'INSERT INTO trusted_devices (user_id, lookup_id, token_hash, user_agent, expires_at) VALUES (?,?,?,?,?)',
-    [userId, lookupId, hash, userAgent || null, expiresAt],
+    [userId, lookupId, hash, req.headers['user-agent'] || null, expiresAt],
   );
   res.cookie('cmw_device', buildDeviceCookieValue(lookupId, secret), {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    // req.secure (bukan NODE_ENV) supaya cookie tetap tersimpan browser saat
+    // deploy interim di HTTP-only (belum ada domain/TLS) — cookie Secure
+    // ditolak browser di koneksi non-HTTPS, membuat "ingat perangkat" gagal
+    // total walau server berhasil menerbitkannya tiap login (insiden
+    // produksi 2026-07-31). trust proxy sudah di-set di app.js jadi
+    // req.secure ikut header X-Forwarded-Proto dari Nginx dengan benar.
+    secure: req.secure,
     sameSite: 'lax',
     maxAge: DEVICE_TRUST_MS,
     path: '/api/auth',

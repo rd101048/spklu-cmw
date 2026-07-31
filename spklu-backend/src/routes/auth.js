@@ -122,7 +122,7 @@ authRouter.post('/mfa/verify', async (req, res, next) => {
     // manual — device ini baru saja membuktikan kepemilikan email admin, jadi
     // owner memutuskan itu cukup utk earn trusted-device tanpa checkbox.
     if (rememberDevice || purpose === 'SETUP') {
-      await issueTrustedDeviceCookie(res, user.id, req.headers['user-agent']);
+      await issueTrustedDeviceCookie(req, res, user.id);
     }
     res.json({ token: signToken(user), user: publicUser(user) });
   } catch (err) { next(err); }
