@@ -88,6 +88,26 @@ export function buildSetParam(ch, slot, { vset, iset, ocp, otp, lvp }) {
     `${Number(ocp).toFixed(2)},${Math.round(Number(otp))},${Number(lvp).toFixed(2)}`;
 }
 
+// Perbandingan dilakukan dalam satuan "centi" (nilai x100 dibulatkan) supaya
+// bebas dari galat floating point — firmware mengirim balasan hasil toFixed(2),
+// jadi selisih 1 centi setara toleransi 0.01. OTP dibandingkan sebagai integer
+// karena firmware menyimpannya bulat (derajat Celsius).
+const centi = (x) => Math.round(Number(x) * 100);
+
+export function verifyParamsApplied(sent, confirmed) {
+  if (!confirmed || typeof confirmed !== 'object') return false;
+  for (const k of ['vset', 'iset', 'ocp', 'otp', 'lvp']) {
+    const got = Number(confirmed[k]);
+    if (confirmed[k] === null || confirmed[k] === undefined || !Number.isFinite(got)) return false;
+    if (k === 'otp') {
+      if (Math.round(Number(sent[k])) !== Math.round(got)) return false;
+    } else if (Math.abs(centi(sent[k]) - centi(got)) > 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // ChState firmware -> enum kolom channels.status
 export const CH_STATE = { IDLE: 0, SELECT: 1, CHARGING: 2, DONE: 3, FAULT: 4, PAUSED: 5 };
 

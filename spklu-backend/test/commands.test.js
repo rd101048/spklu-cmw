@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSelect, buildAuth, buildStart, buildStop, buildDeauth, buildClear,
-  buildGetParam, buildSetParam,
+  buildGetParam, buildSetParam, verifyParamsApplied,
   chStateToStatus, CH_STATE,
 } from '../src/services/commands.js';
 
@@ -74,4 +74,37 @@ test('buildSetParam format & validasi rentang', () => {
   assert.throws(() => buildSetParam(1, 0, { ...p, otp: 50 }), /otp/);
   assert.throws(() => buildSetParam(1, 0, { ...p, lvp: 5 }), /lvp/);
   assert.throws(() => buildSetParam(1, 0, { ...p, ocp: 10, iset: 15 }), />=/);
+});
+
+test('verifyParamsApplied menerima balasan yang identik', () => {
+  const sent = { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 85 };
+  assert.equal(verifyParamsApplied(sent, { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 85 }), true);
+});
+
+test('verifyParamsApplied menerima balasan berbentuk string toFixed(2) dari firmware', () => {
+  const sent = { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 85 };
+  const confirmed = { vset: '60.00', iset: '15.00', ocp: '16.00', otp: 65, lvp: '85.00' };
+  assert.equal(verifyParamsApplied(sent, confirmed), true);
+});
+
+test('verifyParamsApplied menerima selisih dalam toleransi 0.01', () => {
+  const sent = { vset: 60.30, iset: 15, ocp: 16, otp: 65, lvp: 85 };
+  assert.equal(verifyParamsApplied(sent, { vset: 60.31, iset: 15, ocp: 16, otp: 65, lvp: 85 }), true);
+  assert.equal(verifyParamsApplied(sent, { vset: 60.29, iset: 15, ocp: 16, otp: 65, lvp: 85 }), true);
+});
+
+test('verifyParamsApplied menolak selisih di luar toleransi', () => {
+  const sent = { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 85 };
+  assert.equal(verifyParamsApplied(sent, { vset: 71, iset: 15, ocp: 16, otp: 65, lvp: 85 }), false);
+  assert.equal(verifyParamsApplied(sent, { vset: 60.05, iset: 15, ocp: 16, otp: 65, lvp: 85 }), false);
+  assert.equal(verifyParamsApplied(sent, { vset: 60, iset: 15, ocp: 16, otp: 66, lvp: 85 }), false);
+});
+
+test('verifyParamsApplied menolak balasan yang tidak lengkap atau kosong', () => {
+  const sent = { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 85 };
+  assert.equal(verifyParamsApplied(sent, null), false);
+  assert.equal(verifyParamsApplied(sent, undefined), false);
+  assert.equal(verifyParamsApplied(sent, {}), false);
+  assert.equal(verifyParamsApplied(sent, { vset: 60, iset: 15, ocp: 16, otp: 65 }), false);
+  assert.equal(verifyParamsApplied(sent, { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: null }), false);
 });
