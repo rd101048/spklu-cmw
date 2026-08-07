@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Wrench, SlidersHorizontal } from 'lucide-react';
+import { Wrench } from 'lucide-react';
 import { api } from '../../lib/api';
 import { Badge } from '../../components/ui';
 import { ConfirmDialog, useToast } from '../../components/overlay';
 import { PageHeader, Table, Pager } from './shared';
 import { useTopic } from '../../lib/ws';
-import { useAuth } from '../../lib/auth';
-import { MotorParamsModal } from './MotorParamsModal';
 import type { Paged } from '../../lib/types';
 
 interface ChannelRow {
@@ -28,8 +26,6 @@ export default function Channels() {
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<Paged<ChannelRow> | null>(null);
   const [confirming, setConfirming] = useState<ChannelRow | null>(null);
-  const [editingParams, setEditingParams] = useState<ChannelRow | null>(null);
-  const { user } = useAuth();
 
   const load = () =>
     api.get<Paged<ChannelRow>>(`/admin/channels?page=${page}&limit=15`).then(setResult).catch(() => {});
@@ -78,16 +74,6 @@ export default function Channels() {
                     <Wrench size={13} />
                     {ch.maintenance ? 'Aktifkan lagi' : 'Maintenance'}
                   </button>
-                  {user?.role === 'SUPERADMIN' && (
-                    <button
-                      onClick={() => setEditingParams(ch)}
-                      disabled={ch.status === 'CHARGING'}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-surface-sunken px-3 py-2 text-[12px] font-bold text-ink-600 transition-colors hover:bg-cmw-100 hover:text-cmw-700 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <SlidersHorizontal size={13} />
-                      Parameter Motor
-                    </button>
-                  )}
                 </div>
               </td>
             </tr>
@@ -105,15 +91,6 @@ export default function Channels() {
         confirmLabel="Ya, maintenance"
         danger
       />
-
-      {editingParams && (
-        <MotorParamsModal
-          channelId={editingParams.id}
-          channelLabel={`CH ${editingParams.device_ch} — ${editingParams.machine_name ?? 'mesin'}`}
-          open={editingParams !== null}
-          onClose={() => setEditingParams(null)}
-        />
-      )}
     </div>
   );
 }

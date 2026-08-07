@@ -67,12 +67,6 @@ export const buildStop = (ch) => (assertChannel(ch), `$STOP,${ch}`);
 export const buildDeauth = (ch) => (assertChannel(ch), `$DEAUTH,${ch}`);
 export const buildClear = (ch) => (assertChannel(ch), `$CLEAR,${ch}`);
 
-export function buildGetParam(ch, slot) {
-  assertChannel(ch);
-  assertSlot(slot);
-  return `$GETPARAM,${ch},${slot}`;
-}
-
 export function buildSetParam(ch, slot, { vset, iset, ocp, otp, lvp }) {
   assertChannel(ch);
   assertSlot(slot);

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSelect, buildAuth, buildStart, buildStop, buildDeauth, buildClear,
-  buildGetParam, buildSetParam, verifyParamsApplied,
+  buildSetParam, verifyParamsApplied,
   chStateToStatus, CH_STATE,
 } from '../src/services/commands.js';
 
@@ -55,12 +55,6 @@ test('mapping ChState firmware -> status channel DB', () => {
   assert.equal(chStateToStatus(CH_STATE.DONE), 'READY');
   assert.equal(chStateToStatus(CH_STATE.FAULT), 'FAULT');
   assert.equal(chStateToStatus(CH_STATE.PAUSED), 'PAUSED');
-});
-
-test('buildGetParam format & validasi', () => {
-  assert.equal(buildGetParam(1, 0), '$GETPARAM,1,0');
-  assert.throws(() => buildGetParam(0, 0), /channel/);
-  assert.throws(() => buildGetParam(1, 10), /slot/);
 });
 
 test('buildSetParam format & validasi rentang', () => {

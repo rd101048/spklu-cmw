@@ -5,7 +5,6 @@ import { authRequired, requireAdmin, requireSuperadmin } from '../auth/jwt.js';
 import { paginate } from './helpers.js';
 import { notify } from '../realtime/clientHub.js';
 import { isDeviceOnline, sendToDevice } from '../realtime/deviceHub.js';
-import { buildGetParam, buildSetParam } from '../services/commands.js';
 import { motorFields, assertMotorCoherent } from '../services/motorProfile.js';
 import { config } from '../config.js';
 
@@ -200,100 +199,6 @@ adminRouter.post('/channels/:id/maintenance', async (req, res, next) => {
     await query('UPDATE channels SET maintenance=?, status=? WHERE id=?',
       [on ? 1 : 0, on ? 'OFFLINE' : 'READY', req.params.id]);
     res.json({ ok: true, maintenance: on });
-  } catch (err) { next(err); }
-});
-
-// ===== Parameter Motor per-slot (SUPERADMIN) — remote V/I write =====
-adminRouter.get('/channels/:id/params/:slot', requireSuperadmin, async (req, res, next) => {
-  try {
-    const slot = Number(req.params.slot);
-    const [chn] = await query(
-      `SELECT c.device_ch, d.id AS device_id FROM channels c
-       JOIN devices d ON d.id = c.device_id WHERE c.id = ?`,
-      [req.params.id],
-    );
-    if (!chn) return res.status(404).json({ error: 'Channel tidak ditemukan' });
-
-    let line;
-    try { line = buildGetParam(chn.device_ch, slot); }
-    catch (err) { return res.status(400).json({ error: err.message }); }
-
-    let reply;
-    try {
-      reply = await sendToDevice(chn.device_id, line);
-    } catch (err) {
-      return res.status(502).json({ error: `Mesin tidak merespons: ${err.message}` });
-    }
-    res.json(JSON.parse(reply.slice('#OK getparam '.length)));
-  } catch (err) { next(err); }
-});
-
-adminRouter.post('/channels/:id/params', requireSuperadmin, async (req, res, next) => {
-  try {
-    const { slot, vset, iset, ocp, otp, lvp } = req.body || {};
-    const [chn] = await query(
-      `SELECT c.device_ch, c.status, d.id AS device_id FROM channels c
-       JOIN devices d ON d.id = c.device_id WHERE c.id = ?`,
-      [req.params.id],
-    );
-    if (!chn) return res.status(404).json({ error: 'Channel tidak ditemukan' });
-    if (chn.status === 'CHARGING') {
-      return res.status(409).json({ error: 'Tidak bisa ubah parameter saat channel sedang CHARGING' });
-    }
-
-    let line;
-    try { line = buildSetParam(chn.device_ch, Number(slot), { vset, iset, ocp, otp, lvp }); }
-    catch (err) { return res.status(400).json({ error: err.message }); }
-
-    let reply;
-    try {
-      reply = await sendToDevice(chn.device_id, line);
-    } catch (err) {
-      await query(
-        `INSERT INTO motor_param_audit_log
-           (admin_user_id, device_id, channel, fw_slot, old_values, new_values, result)
-         VALUES (?,?,?,?,NULL,?,'FAILED')`,
-        [req.user.id, chn.device_id, chn.device_ch, Number(slot), JSON.stringify({ vset, iset, ocp, otp, lvp })],
-      );
-      return res.status(502).json({ error: `Mesin menolak: ${err.message}` });
-    }
-
-    let json;
-    try {
-      json = JSON.parse(reply.slice('#OK setparam '.length));
-    } catch (parseErr) {
-      // Firmware balas #OK berarti write+verify+NVS SUDAH terjadi di mesin, tapi
-      // payload konfirmasi tak bisa di-parse. Audit WAJIB tetap tercatat (mesin
-      // sudah berubah) — pakai nilai yang dikirim admin; old tak diketahui.
-      await query(
-        `INSERT INTO motor_param_audit_log
-           (admin_user_id, device_id, channel, fw_slot, old_values, new_values, result)
-         VALUES (?,?,?,?,NULL,?,'OK')`,
-        [req.user.id, chn.device_id, chn.device_ch, Number(slot), JSON.stringify({ vset, iset, ocp, otp, lvp })],
-      );
-      return res.status(500).json({
-        error: 'Parameter kemungkinan sudah diterapkan ke mesin, tetapi konfirmasi tidak terbaca. Cek via GET params untuk verifikasi.',
-      });
-    }
-
-    try {
-      await query(
-        `INSERT INTO motor_param_audit_log
-           (admin_user_id, device_id, channel, fw_slot, old_values, new_values, result)
-         VALUES (?,?,?,?,?,?,'OK')`,
-        [req.user.id, chn.device_id, chn.device_ch, Number(slot), JSON.stringify(json.old), JSON.stringify(json.new)],
-      );
-    } catch (auditErr) {
-      // Perubahan SUDAH diterapkan ke mesin (write+verify+NVS sukses di firmware).
-      // Kalau INSERT audit gagal (mis. DB blip), JANGAN buang hasil yang sudah
-      // diterapkan dengan melempar 500 — itu menyesatkan admin mengira gagal.
-      // Catat ke console untuk investigasi, tetap balas sukses ke admin.
-      console.error('[audit] gagal mencatat setparam OK (perubahan SUDAH diterapkan ke mesin):', {
-        deviceId: chn.device_id, channel: chn.device_ch, slot: Number(slot),
-        userId: req.user.id, err: auditErr.message,
-      });
-    }
-    res.json(json);
   } catch (err) { next(err); }
 });
 
