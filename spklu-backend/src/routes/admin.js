@@ -6,6 +6,7 @@ import { paginate } from './helpers.js';
 import { notify } from '../realtime/clientHub.js';
 import { isDeviceOnline, sendToDevice } from '../realtime/deviceHub.js';
 import { buildGetParam, buildSetParam } from '../services/commands.js';
+import { motorFields, assertMotorCoherent } from '../services/motorProfile.js';
 import { config } from '../config.js';
 
 export const adminRouter = Router();
@@ -307,25 +308,13 @@ adminRouter.get('/motors', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-function motorFields(body) {
-  const f = {};
-  for (const k of ['brand', 'model', 'category']) if (body[k] !== undefined) f[k] = body[k];
-  for (const k of ['max_power_kw', 'batt_cap_kwh', 'fw_slot', 'vset_v', 'iset_a', 'ocp_a', 'otp_c', 'lvp_v']) {
-    if (body[k] !== undefined) f[k] = Number(body[k]);
-  }
-  if (body.is_active !== undefined) f.is_active = body.is_active ? 1 : 0;
-  if (f.fw_slot !== undefined && !(Number.isInteger(f.fw_slot) && f.fw_slot >= 0 && f.fw_slot <= 9)) {
-    throw Object.assign(new Error('fw_slot harus 0..9 (slot M0..M9 firmware)'), { status: 400 });
-  }
-  return f;
-}
-
 adminRouter.post('/motors', async (req, res, next) => {
   try {
     const f = motorFields(req.body || {});
     for (const k of ['brand', 'model', 'fw_slot', 'vset_v', 'iset_a', 'ocp_a', 'otp_c', 'lvp_v']) {
       if (f[k] === undefined) return res.status(400).json({ error: `${k} wajib diisi` });
     }
+    assertMotorCoherent(f);
     const cols = Object.keys(f);
     const r = await query(
       `INSERT INTO motor_profiles (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`,
@@ -339,6 +328,14 @@ adminRouter.patch('/motors/:id', async (req, res, next) => {
   try {
     const f = motorFields(req.body || {});
     if (!Object.keys(f).length) return res.status(400).json({ error: 'Tidak ada field' });
+
+    // PATCH parsial: gabung dulu dengan nilai yang tersimpan sebelum memeriksa
+    // aturan lintas-field, supaya menurunkan ocp_a saja tidak bisa menghasilkan
+    // profil ocp < iset yang nanti ditolak mesin saat user mulai charging.
+    const [existing] = await query('SELECT * FROM motor_profiles WHERE id = ?', [req.params.id]);
+    if (!existing) return res.status(404).json({ error: 'Profil motor tidak ditemukan' });
+    assertMotorCoherent({ ...existing, ...f });
+
     await query(
       `UPDATE motor_profiles SET ${Object.keys(f).map((k) => `${k}=?`).join(',')} WHERE id=?`,
       [...Object.values(f), req.params.id],

@@ -20,11 +20,11 @@ function assertSlot(slot) {
 // Batas identik dengan constrain() di firmware (ADJ, — halaman Settings
 // lokal), supaya remote-write tidak bisa menulis nilai yang tak akan
 // pernah lolos lewat jalur fisik.
-const PARAM_RANGE = {
+export const PARAM_RANGE = {
   vset: [1, 125], iset: [0, 50], ocp: [0.1, 52], otp: [60, 120], lvp: [10, 145],
 };
 
-function assertParamRange(name, value) {
+export function assertParamRange(name, value) {
   const [min, max] = PARAM_RANGE[name];
   if (!(Number(value) >= min && Number(value) <= max)) {
     throw new Error(`${name} harus ${min}..${max}, dapat: ${value}`);
