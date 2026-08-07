@@ -7,7 +7,8 @@
 //  - Mode OFFLINE: START via "HMI" disimulasikan dengan env SIM_TRIAL_AFTER_S
 //
 // Pakai:  node sim.js  (env: SIM_WS_URL, SIM_DEVICE_KEY, SIM_MODE=ONLINE|OFFLINE,
-//                       SIM_POWER_W=1200, SIM_SPEEDUP=1, SIM_TRIAL_AFTER_S)
+//                       SIM_POWER_W=1200, SIM_SPEEDUP=1, SIM_TRIAL_AFTER_S,
+//                       SIM_SETPARAM_FAIL=0)
 import WebSocket from 'ws';
 
 const WS_URL = process.env.SIM_WS_URL || 'ws://127.0.0.1:3001/api/ws/device';
@@ -16,6 +17,10 @@ const PRICE_PER_KWH = 2440; // sama dengan firmware
 const POWER_W = Number(process.env.SIM_POWER_W || 1200); // daya simulasi per channel
 const SPEEDUP = Number(process.env.SIM_SPEEDUP || 1);    // percepat waktu untuk testing
 const TRIAL_AFTER_S = Number(process.env.SIM_TRIAL_AFTER_S || 0);
+
+// Fault injection untuk menguji retry auto-sync parameter (spec 2026-08-07):
+// n permintaan $SETPARAM pertama dibalas #ERR, sisanya normal.
+let setparamFailLeft = Number(process.env.SIM_SETPARAM_FAIL || 0);
 
 const ST = { IDLE: 0, SELECT: 1, CHARGING: 2, DONE: 3, FAULT: 4, PAUSED: 5 };
 let requireAuth = (process.env.SIM_MODE || 'ONLINE') === 'ONLINE';
@@ -160,6 +165,10 @@ function handleCmd(line) {
     const c = parseCh(chS), slot = Number(slotS);
     if (c < 0 || !(slot >= 0 && slot <= 9)) return send('#ERR setparam_arg');
     if (ch[c].state === ST.CHARGING) return send('#ERR ch_charging');
+    if (setparamFailLeft > 0) {
+      setparamFailLeft -= 1;
+      return send('#ERR setparam_fail');
+    }
     const old = ch[c].params[slot];
     const next = {
       vset: Number(vsetS), iset: Number(isetS), ocp: Number(ocpS),
