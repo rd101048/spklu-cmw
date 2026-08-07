@@ -95,13 +95,19 @@ export function buildSetParam(ch, slot, { vset, iset, ocp, otp, lvp }) {
 const centi = (x) => Math.round(Number(x) * 100);
 
 export function verifyParamsApplied(sent, confirmed) {
+  if (!sent || typeof sent !== 'object') return false;
   if (!confirmed || typeof confirmed !== 'object') return false;
   for (const k of ['vset', 'iset', 'ocp', 'otp', 'lvp']) {
+    // Sisi "sent" digerbang sama ketatnya dengan "confirmed" — kalau nilai yang
+    // kita kirim sendiri hilang/null/bukan angka, jangan sampai lolos verifikasi
+    // (fail-closed, bukan fail-open lewat NaN yang lolos dari perbandingan Math.abs).
+    const want = Number(sent[k]);
+    if (sent[k] === null || sent[k] === undefined || !Number.isFinite(want)) return false;
     const got = Number(confirmed[k]);
     if (confirmed[k] === null || confirmed[k] === undefined || !Number.isFinite(got)) return false;
     if (k === 'otp') {
-      if (Math.round(Number(sent[k])) !== Math.round(got)) return false;
-    } else if (Math.abs(centi(sent[k]) - centi(got)) > 1) {
+      if (Math.round(want) !== Math.round(got)) return false;
+    } else if (Math.abs(centi(want) - centi(got)) > 1) {
       return false;
     }
   }

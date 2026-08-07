@@ -108,3 +108,38 @@ test('verifyParamsApplied menolak balasan yang tidak lengkap atau kosong', () =>
   assert.equal(verifyParamsApplied(sent, { vset: 60, iset: 15, ocp: 16, otp: 65 }), false);
   assert.equal(verifyParamsApplied(sent, { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: null }), false);
 });
+
+test('verifyParamsApplied menolak jika field "sent" hilang/rusak (fail-closed, bukan fail-open)', () => {
+  const confirmed = { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 999 };
+  // lvp hilang sama sekali dari sent -> centi(undefined) jadi NaN, tidak boleh lolos
+  const { lvp, ...sentMissingLvp } = { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 85 };
+  assert.equal(verifyParamsApplied(sentMissingLvp, confirmed), false);
+
+  // field null di sent
+  assert.equal(
+    verifyParamsApplied({ vset: 60, iset: 15, ocp: 16, otp: 65, lvp: null }, confirmed),
+    false
+  );
+
+  // field undefined secara eksplisit di sent
+  assert.equal(
+    verifyParamsApplied({ vset: 60, iset: 15, ocp: 16, otp: 65, lvp: undefined }, confirmed),
+    false
+  );
+
+  // field non-numerik (string sampah) di sent
+  assert.equal(
+    verifyParamsApplied({ vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 'abc' }, confirmed),
+    false
+  );
+
+  // field otp hilang dari sent juga harus fail-closed (bukan hanya field float)
+  const { otp, ...sentMissingOtp } = { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 85 };
+  assert.equal(verifyParamsApplied(sentMissingOtp, confirmed), false);
+});
+
+test('verifyParamsApplied menolak jika "sent" itu sendiri null/undefined', () => {
+  const confirmed = { vset: 60, iset: 15, ocp: 16, otp: 65, lvp: 85 };
+  assert.equal(verifyParamsApplied(null, confirmed), false);
+  assert.equal(verifyParamsApplied(undefined, confirmed), false);
+});
