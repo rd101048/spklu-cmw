@@ -4,7 +4,8 @@
 import { query, withTx, getPricePerKwh } from '../db.js';
 import { generateSessionId } from './sessionId.js';
 import {
-  buildSelect, buildAuth, buildStart, buildStop, buildDeauth, buildClear, CH_STATE,
+  buildSelect, buildAuth, buildStart, buildStop, buildDeauth, buildClear,
+  buildSetParam, verifyParamsApplied, CH_STATE,
 } from './commands.js';
 import { reservationAmount, limitForMode, settleSession, costFromKwh } from './billing.js';
 import { deviceEvents, sendToDevice, getDevice } from '../realtime/deviceHub.js';
@@ -12,6 +13,54 @@ import { publish, notify } from '../realtime/clientHub.js';
 
 class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
+}
+
+// Auto-sync parameter motor (spec 2026-08-07). sendToDevice punya timeout 5 s
+// per perintah, jadi 3x timeout beruntun = ~18 s — terlalu lama untuk operasi
+// yang ditunggu user di layar. Deadline total memotongnya di 10 s.
+const PARAM_SYNC_ATTEMPTS = 3;
+const PARAM_SYNC_GAP_MS = 1500;
+const PARAM_SYNC_DEADLINE_MS = 10000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Tulis parameter elektrik profil motor ke slot NVS mesin, lalu verifikasi
+// balasan firmware. DB adalah sumber kebenaran; NVS mesin hanya cache yang
+// di-refresh setiap sesi — ini yang membuat beberapa profil motor boleh
+// berbagi fw_slot yang sama dengan nilai berbeda.
+async function syncMotorParams(deviceId, deviceCh, profile) {
+  const wanted = {
+    vset: profile.vset_v, iset: profile.iset_a, ocp: profile.ocp_a,
+    otp: profile.otp_c, lvp: profile.lvp_v,
+  };
+
+  let line;
+  try {
+    line = buildSetParam(deviceCh, profile.fw_slot, wanted);
+  } catch (err) {
+    // Profil tersimpan di luar rentang yang firmware terima — retry percuma.
+    throw new ApiError(422, `Profil motor tidak valid untuk mesin: ${err.message}`);
+  }
+
+  const deadline = Date.now() + PARAM_SYNC_DEADLINE_MS;
+  let lastErr = 'tidak diketahui';
+
+  for (let attempt = 1; attempt <= PARAM_SYNC_ATTEMPTS; attempt += 1) {
+    try {
+      const reply = await sendToDevice(deviceId, line);
+      const json = JSON.parse(String(reply).slice('#OK setparam '.length));
+      if (verifyParamsApplied(wanted, json.new)) return;
+      lastErr = 'nilai konfirmasi mesin tidak cocok';
+    } catch (err) {
+      lastErr = err.message;
+    }
+    const isLast = attempt === PARAM_SYNC_ATTEMPTS;
+    const noTimeLeft = Date.now() + PARAM_SYNC_GAP_MS >= deadline;
+    if (isLast || noTimeLeft) break;
+    await sleep(PARAM_SYNC_GAP_MS);
+  }
+
+  throw new ApiError(502, `Gagal menyiapkan parameter charger: ${lastErr}`);
 }
 
 // ============ START (sesi berbayar) ============
@@ -60,6 +109,20 @@ export async function startSession({ userId, channelId, motorProfileId, mode, ta
       [channelId, sid],
     ).catch(() => {});
 
+  // Sinkron parameter elektrik SEBELUM saldo direservasi. Di titik ini channel
+  // sudah terkunci (tidak bisa diserobot sesi lain) tapi saldo belum tersentuh,
+  // sehingga kegagalan cukup ditangani dengan melepas klaim — tanpa refund.
+  // Firmware masih IDLE/SELECT di sini, jadi interlock CHARGING tidak menolak.
+  const ch = channel.device_ch;
+  try {
+    const st0 = getDevice(channel.dev_id)?.lastState?.ch?.find((x) => x.ch === ch)?.st;
+    if (st0 === CH_STATE.DONE) await sendToDevice(channel.dev_id, buildClear(ch));
+    await syncMotorParams(channel.dev_id, ch, profile);
+  } catch (err) {
+    await releaseClaim();
+    throw err;
+  }
+
   // Reservasi saldo + insert sesi — atomic. SELECT FOR UPDATE cegah saldo balapan.
   try {
     await withTx(async (conn) => {
@@ -91,11 +154,8 @@ export async function startSession({ userId, channelId, motorProfileId, mode, ta
 
   // Kirim rangkaian perintah. Bila gagal, JANGAN langsung refund (audit H1):
   // #OK bisa hilang padahal firmware sudah mengisi. Verifikasi dulu via $STATUS.
-  const ch = channel.device_ch;
+  // Catatan: $CLEAR dan $SETPARAM sudah dijalankan sebelum reservasi saldo.
   try {
-    const st = getDevice(channel.dev_id)?.lastState?.ch?.find((x) => x.ch === ch)?.st;
-    if (st === CH_STATE.DONE) await sendToDevice(channel.dev_id, buildClear(ch));
-
     await sendToDevice(channel.dev_id, buildSelect(ch, profile.fw_slot, `${profile.brand} ${profile.model}`));
     await sendToDevice(channel.dev_id, buildAuth(ch, sid, limitType, limitValue));
     await sendToDevice(channel.dev_id, buildStart(ch));
