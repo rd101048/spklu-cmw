@@ -307,3 +307,61 @@ sebelum deploy, supaya tidak ada motor yang tiba-tiba gagal charging.
 Satu sesi uji di mesin fisik sebelum dianggap beres: buat profil 60V di
 admin → charging → ukur tegangan output dengan multimeter untuk memastikan
 mesin benar-benar mengikuti nilai dari database.
+
+## Hasil verifikasi
+
+### Deploy ke produksi — 7 Agustus 2026
+
+VPS `103.93.129.250`, `/opt/spklu`, `86af81c` → `c9300e5` (transfer via git
+bundle, bukan pull dari GitHub — `origin/main` memang tertinggal jauh).
+Frontend di-build di VPS lalu di-rsync ke `/var/www/spklu` (backup lama
+disimpan). `deploy/db-setup.sql` yang berisi password DB asli di-stash dan
+dipulihkan — terverifikasi identik setelah merge.
+
+Backend `npm test`: 43/44 lulus. Satu kegagalan adalah
+`tools/test-reconciler.mjs`, script CLI yang butuh argumen `<sessionId>` dan
+terjaring glob test — sudah gagal sejak sebelum branch ini, tidak terkait.
+
+Restart PM2 dilakukan saat **0 sesi ACTIVE**. Mesin fisik tersambung kembali
+dalam < 1 menit (`last_seen_at` bergerak lagi setelah restart).
+
+### Audit profil lama (gerbang wajib pra-deploy)
+
+**0 dari 8 profil** di luar rentang — risiko yang diangkat final review tidak
+terwujud di data produksi, sehingga deploy aman dilanjutkan. Catatan menarik:
+slot M1 memang sudah dipakai dua profil (Yamaha E01 84V nonaktif, United
+T1800 Fast Charge 64.3V aktif) — persis kasus berbagi slot yang fitur ini
+tangani.
+
+### Uji integrasi — 16/16 pemeriksaan lulus
+
+Dijalankan langsung di VPS dengan fixture **terisolasi**: station uji
+ber-status `OFFLINE` (query wizard memfilter `status <> 'OFFLINE'` sehingga
+tidak terlihat pelanggan), device simulator terpisah dari mesin asli, dan
+user throwaway. Seluruh fixture dihapus di blok `finally` dan diverifikasi
+bersih (`stations/devices/motor_profiles/users` = 0).
+
+| Skenario | Hasil |
+|---|---|
+| S1 sukses percobaan ke-1 (`SIM_SETPARAM_FAIL=0`) | 201 dalam 55 ms; `$SETPARAM,1,5,64.30,10.00,11.00,60,85.00` |
+| S2 gagal 2x lalu sukses (`=2`) | 201 dalam 3035 ms; tepat 3 percobaan |
+| S3 gagal terus (`=99`) | 502 dalam 3032 ms; channel kembali `READY`; saldo **tidak berubah**; **tidak ada** baris `sessions` baru |
+| S4 dua profil berbagi slot M5 | Profil A → `,5,64.30`; profil B → `,5,54.60` pada slot yang **sama** |
+
+S3 juga membuktikan Fix 2 dari review: pesan `"Gagal menyiapkan parameter
+charger"` sampai utuh ke klien (tidak tertelan aturan mask `>= 500`), dan
+`err.log` server mencatatnya dengan `expose: true`.
+
+**S4 adalah pembuktian inti**: slot NVS yang sama ditulis ulang mengikuti
+profil yang dipilih di setiap sesi. Masalah asli — M9 nyangkut di 71V padahal
+admin sudah set 60V — tidak bisa terjadi lagi.
+
+Simulator sempat dipatch sementara di VPS agar mencatat perintah masuk
+(`SIM_VERBOSE`), lalu dikembalikan lewat `git checkout`; file uji dihapus.
+
+### Verifikasi hardware nyata — BELUM DIKERJAKAN
+
+Masih perlu satu sesi di mesin fisik: buat profil dengan tegangan tertentu di
+admin → charging → ukur tegangan output dengan multimeter. Uji integrasi di
+atas membuktikan nilai yang **dikirim** benar dan **dikonfirmasi balik** oleh
+firmware simulator, tetapi belum membuktikan tegangan fisik yang keluar.
