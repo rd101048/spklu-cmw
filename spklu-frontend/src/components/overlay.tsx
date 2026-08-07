@@ -12,8 +12,11 @@ const FOCUSABLE =
 
 // ===== Modal =====
 export function Modal({
-  open, onClose, title, children, wide,
-}: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean }) {
+  open, onClose, title, children, wide, dismissible = true,
+}: {
+  open: boolean; onClose: () => void; title: string; children: ReactNode;
+  wide?: boolean; dismissible?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const reduce = useReducedMotion();
   // onClose berubah referensi tiap re-render pemanggil (mis. saat state input
@@ -21,6 +24,8 @@ export function Modal({
   // effect ini lagi dan merebut fokus balik dari input yang sedang diketik.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
 
   useEffect(() => {
     if (!open) return;
@@ -31,7 +36,7 @@ export function Modal({
     ref.current?.focus();
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onCloseRef.current(); return; }
+      if (e.key === 'Escape') { if (dismissibleRef.current) onCloseRef.current(); return; }
       if (e.key !== 'Tab') return;
       // Focus trap: Tab tidak boleh keluar dari dialog ke halaman di belakang.
       const nodes = ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE);
@@ -58,7 +63,7 @@ export function Modal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           className="fixed inset-0 z-[100] flex items-center justify-center bg-ink-900/50 p-4 backdrop-blur-[2px]"
-          onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+          onMouseDown={(e) => { if (dismissible && e.target === e.currentTarget) onClose(); }}
         >
           <motion.div
             ref={ref}
@@ -74,13 +79,15 @@ export function Modal({
           >
             <div className="mb-5 flex items-center justify-between">
               <h2 className="font-display text-[17px] font-bold">{title}</h2>
-              <button
-                onClick={onClose}
-                aria-label="Tutup dialog"
-                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-ink-600 transition-colors hover:bg-surface-sunken hover:text-ink-900"
-              >
-                <X size={18} />
-              </button>
+              {dismissible && (
+                <button
+                  onClick={onClose}
+                  aria-label="Tutup dialog"
+                  className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-ink-600 transition-colors hover:bg-surface-sunken hover:text-ink-900"
+                >
+                  <X size={18} />
+                </button>
+              )}
             </div>
             {children}
           </motion.div>

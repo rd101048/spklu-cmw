@@ -12,13 +12,25 @@ import { useTopic } from '../../lib/ws';
 import { rupiah, duration, gmapsUrl } from '../../lib/format';
 import { Button, Card, Badge } from '../../components/ui';
 import { CountUp, CurrentLine, FlowLink, ProgressRing, Sparkline } from '../../components/energy';
-import { BoltRain, Confetti } from '../../components/motion';
+import { BoltRain, Confetti, PulseWave } from '../../components/motion';
 import { useToast, Modal } from '../../components/overlay';
 import type { Charger, Location, MotorProfile, SessionFinal, SessionTick } from '../../lib/types';
 import { LocationMiniMap } from '../../components/LocationMiniMap';
 
 const STEPS = ['Lokasi', 'Charger', 'Motor', 'Jumlah', 'Konfirmasi'];
 const PRICE_FALLBACK = 2440;
+
+// Label indikatif untuk overlay "menyiapkan charger". Backend hanya satu
+// panggilan, jadi tahapan digerakkan timer lokal mengikuti urutan nyata di
+// sessionService: $CLEAR -> $SETPARAM -> verifikasi -> retry. Dijamin
+// berakhir <= ~10 detik karena deadline auto-sync di backend.
+const PREP_STAGES = [
+  'Menghubungkan ke charger…',
+  'Menulis parameter motor ke mesin…',
+  'Memverifikasi parameter…',
+  'Mencoba ulang, mohon tunggu…',
+];
+const PREP_STAGE_AT_MS = [0, 1500, 4000, 6500];
 
 type Mode = 'idr' | 'kwh';
 
@@ -45,6 +57,13 @@ export default function Wizard() {
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [prepStage, setPrepStage] = useState(0);
+  useEffect(() => {
+    if (!starting) { setPrepStage(0); return; }
+    const timers = PREP_STAGE_AT_MS.slice(1).map((ms, i) =>
+      setTimeout(() => setPrepStage(i + 1), ms));
+    return () => timers.forEach(clearTimeout);
+  }, [starting]);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
   const [tick, setTick] = useState<SessionTick | null>(null);
@@ -137,7 +156,12 @@ export default function Wizard() {
       setDir(1);
       setStep(6);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memulai sesi');
+      const msg = err instanceof Error ? err.message : '';
+      // Kegagalan saat menyiapkan parameter terjadi SEBELUM saldo direservasi
+      // di backend, jadi aman menegaskan saldo utuh — mencegah user panik.
+      setError(msg.includes('parameter charger')
+        ? 'Charger gagal disiapkan. Saldo Anda tidak terpotong. Silakan coba lagi atau pilih charger lain.'
+        : msg || 'Gagal memulai sesi');
     } finally {
       setStarting(false);
     }
@@ -434,7 +458,7 @@ export default function Wizard() {
                   {error}
                 </p>
               )}
-              <Button variant="energy" loading={starting} onClick={startSession}>
+              <Button variant="energy" disabled={starting} onClick={startSession}>
                 <Zap size={16} /> Mulai sekarang
               </Button>
             </div>
@@ -556,6 +580,19 @@ export default function Wizard() {
           )}
         </motion.div>
       </AnimatePresence>
+
+      <Modal open={starting} onClose={() => {}} title="Menyiapkan charger" dismissible={false}>
+        <div className="flex flex-col items-center gap-5 py-4 text-center" role="status" aria-live="polite">
+          <span className="relative flex h-20 w-20 items-center justify-center rounded-2xl bg-sky-100/60">
+            <PulseWave />
+            <Zap size={28} className="text-energy-600" />
+          </span>
+          <p className="text-sm font-bold">{PREP_STAGES[prepStage]}</p>
+          <p className="text-[12.5px] font-medium leading-relaxed text-ink-400">
+            Parameter motor sedang ditulis ke mesin. Mohon jangan tutup halaman ini.
+          </p>
+        </div>
+      </Modal>
     </div>
   );
 }
