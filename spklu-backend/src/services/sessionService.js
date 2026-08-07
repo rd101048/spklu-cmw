@@ -34,6 +34,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // tidak ditandai aman oleh pembuatnya.
 function chargerPrepError(logContext) {
   console.error('[setparam] gagal menyiapkan charger:', logContext);
+  // Wizard.tsx mencocokkan substring 'parameter charger' pada pesan ini untuk
+  // menampilkan penegasan "saldo tidak terpotong" — jaga substring ini tetap
+  // ada bila wording diubah.
   const err = new ApiError(502, 'Gagal menyiapkan parameter charger');
   err.expose = true;
   return err;
@@ -54,15 +57,26 @@ async function syncMotorParams(deviceId, deviceCh, profile) {
     line = buildSetParam(deviceCh, profile.fw_slot, wanted);
   } catch (err) {
     // Profil tersimpan di luar rentang yang firmware terima — retry percuma.
-    throw new ApiError(422, `Profil motor tidak valid untuk mesin: ${err.message}`);
+    // Detail teknis hanya ke log; user dapat pesan yang bisa ditindaklanjuti.
+    // Jalur ini masih SEBELUM reservasi saldo, jadi klaim "saldo tidak
+    // terpotong" memang benar. 422 < 500 sehingga app.js meneruskan pesan ini
+    // apa adanya, tanpa perlu expose.
+    console.error('[setparam] profil motor di luar rentang firmware:', {
+      motorProfileId: profile.id, fwSlot: profile.fw_slot, detail: err.message,
+    });
+    throw new ApiError(422, 'Profil motor ini belum bisa dipakai karena setelannya di luar rentang mesin. Saldo Anda tidak terpotong. Silakan pilih motor lain atau hubungi admin.');
   }
 
   const deadline = Date.now() + PARAM_SYNC_DEADLINE_MS;
   let lastErr = 'tidak diketahui';
 
   // Percobaan hanya DIMULAI kalau sisa waktu masih cukup untuk menampungnya
-  // (termasuk jeda sebelum percobaan ke-2/3) — deadline 10 s tidak pernah
-  // dilewati meski itu berarti percobaan yang dilakukan kurang dari 3.
+  // (termasuk jeda sebelum percobaan ke-2/3). Deadline 10 s diukur dari saat
+  // sebuah percobaan MULAI dan tidak menghitung waktu antre di belakang
+  // perintah lain ke device yang sama (sendToDevice mengantre, timeout 5 s
+  // baru berjalan setelah keluar dari antrean) — jadi total waktu tunggu
+  // nyata bisa lebih dari 10 s meski itu berarti percobaan yang dilakukan
+  // kurang dari 3.
   for (let attempt = 1; attempt <= PARAM_SYNC_ATTEMPTS; attempt += 1) {
     if (attempt > 1) {
       if (Date.now() + PARAM_SYNC_GAP_MS + DEVICE_CMD_TIMEOUT_MS > deadline) break;

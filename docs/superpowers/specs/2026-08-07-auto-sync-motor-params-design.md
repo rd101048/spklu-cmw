@@ -96,7 +96,12 @@ sehingga 3 percobaan penuh yang semuanya timeout akan memakan ~18 detik —
 terlalu lama untuk operasi yang ditunggu user di layar. Karena itu
 `syncMotorParams()` memakai **deadline total 10 detik**: sebelum memulai
 percobaan berikutnya, cek apakah sisa waktu masih cukup; kalau tidak,
-langsung gagal tanpa mencoba lagi.
+langsung gagal tanpa mencoba lagi. Deadline ini diukur dari saat sebuah
+percobaan **mulai** dan tidak menghitung waktu antre di belakang perintah
+lain ke device yang sama — `sendToDevice()` mengantre perintah dan
+timeout 5 detiknya baru berjalan setelah keluar dari antrean, jadi kalau
+beberapa channel di satu mesin memulai sesi bersamaan, total waktu tunggu
+nyata (wall-clock) bisa melebihi 10 detik.
 
 Konsekuensinya per skenario:
 
@@ -261,6 +266,30 @@ retry benar-benar teruji, bukan hanya jalur sukses.
 
 Skenario terakhir adalah pembuktian inti bahwa masalah asli (71V nyangkut
 padahal admin set 60V) sudah selesai.
+
+### Audit profil lama sebelum deploy
+
+Validasi rentang (Bagian 2a) hanya berlaku di jalur *tulis* admin.
+Profil-profil yang sudah ada di database sebelum fitur ini di-deploy tidak
+pernah divalidasi terhadap rentang firmware, dan skema tabel `motor_profiles`
+tidak memaksakan constraint rentang apa pun. Jika ada baris lama yang di
+luar rentang, `syncMotorParams()` akan gagal terus-menerus untuk **setiap**
+sesi yang memakai profil tersebut sampai seorang admin mengeditnya.
+
+Sebelum deploy, jalankan query read-only berikut terhadap database produksi
+(ini hanya pengecekan, bukan migrasi — tidak melanggar aturan "tanpa
+perubahan skema" pada branch ini):
+
+```sql
+SELECT id, brand, model, fw_slot, vset_v, iset_a, ocp_a, otp_c, lvp_v
+FROM motor_profiles
+WHERE vset_v NOT BETWEEN 1 AND 125 OR iset_a NOT BETWEEN 0 AND 50
+   OR ocp_a NOT BETWEEN 0.1 AND 52 OR otp_c NOT BETWEEN 60 AND 120
+   OR lvp_v NOT BETWEEN 10 AND 145 OR ocp_a < iset_a;
+```
+
+Baris apa pun yang dikembalikan query ini harus diperbaiki lewat admin UI
+sebelum deploy, supaya tidak ada motor yang tiba-tiba gagal charging.
 
 ### Verifikasi hardware nyata
 

@@ -40,7 +40,14 @@ export function Modal({
       if (e.key !== 'Tab') return;
       // Focus trap: Tab tidak boleh keluar dari dialog ke halaman di belakang.
       const nodes = ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE);
-      if (!nodes || !nodes.length) return;
+      if (!nodes || !nodes.length) {
+        // Dialog tanpa elemen fokusable (mis. overlay "menyiapkan charger"
+        // yang cuma teks + SVG) — tetap cegah Tab keluar ke halaman di
+        // belakang, kembalikan fokus ke container dialog itu sendiri.
+        e.preventDefault();
+        ref.current?.focus();
+        return;
+      }
       const first = nodes[0];
       const last = nodes[nodes.length - 1];
       if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }

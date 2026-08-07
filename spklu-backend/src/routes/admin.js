@@ -4,7 +4,7 @@ import { query, withTx } from '../db.js';
 import { authRequired, requireAdmin, requireSuperadmin } from '../auth/jwt.js';
 import { paginate } from './helpers.js';
 import { notify } from '../realtime/clientHub.js';
-import { isDeviceOnline, sendToDevice } from '../realtime/deviceHub.js';
+import { isDeviceOnline } from '../realtime/deviceHub.js';
 import { motorFields, assertMotorCoherent } from '../services/motorProfile.js';
 import { config } from '../config.js';
 
