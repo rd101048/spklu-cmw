@@ -104,7 +104,14 @@ Konsekuensinya per skenario:
 |---|---|
 | Sukses percobaan ke-1 | < 1 detik |
 | Mesin balas `#ERR` cepat, gagal 3x | ~3 detik |
-| Mesin diam (timeout), gagal | ~10 detik (deadline) |
+| Mesin diam (timeout), gagal | ~5 detik (1 percobaan, lalu berhenti) |
+
+Percobaan hanya **dimulai** kalau sisa waktu sampai deadline masih cukup
+untuk menampungnya (termasuk jeda `PARAM_SYNC_GAP_MS` sebelum percobaan
+berikutnya) — bukan dibiarkan berjalan lalu dipotong di tengah. Pada
+skenario timeout beruntun, percobaan pertama menghabiskan 0–5 detik,
+lalu `5000 + 1500 + 5000 > 10000` sehingga percobaan ke-2 tidak pernah
+dimulai: hasilnya gagal dalam ~5 detik dengan hanya 1 percobaan, bukan 3.
 
 Kegagalan di sini **tidak** melewati jalur `isSessionLiveOnDevice()` yang
 dipakai blok `catch` langkah 6. Di titik ini firmware dijamin belum menerima

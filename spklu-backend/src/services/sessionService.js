@@ -17,12 +17,27 @@ class ApiError extends Error {
 
 // Auto-sync parameter motor (spec 2026-08-07). sendToDevice punya timeout 5 s
 // per perintah, jadi 3x timeout beruntun = ~18 s — terlalu lama untuk operasi
-// yang ditunggu user di layar. Deadline total memotongnya di 10 s.
+// yang ditunggu user di layar. Deadline total memotongnya di 10 s: 10s menang,
+// dan boleh kurang dari 3 percobaan bila waktu tidak cukup.
 const PARAM_SYNC_ATTEMPTS = 3;
 const PARAM_SYNC_GAP_MS = 1500;
 const PARAM_SYNC_DEADLINE_MS = 10000;
+// Cermin CMD_TIMEOUT_MS di deviceHub.js: satu perintah bisa menggantung selama
+// ini, jadi percobaan hanya dimulai kalau masih muat sebelum deadline.
+const DEVICE_CMD_TIMEOUT_MS = 5000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Kegagalan menyiapkan charger selalu tampil sama ke user (pesan tetap, tanpa
+// detail internal) sementara detail teknisnya dicatat penuh di log server.
+// expose=true diperlukan karena app.js menyamarkan semua status >= 500 yang
+// tidak ditandai aman oleh pembuatnya.
+function chargerPrepError(logContext) {
+  console.error('[setparam] gagal menyiapkan charger:', logContext);
+  const err = new ApiError(502, 'Gagal menyiapkan parameter charger');
+  err.expose = true;
+  return err;
+}
 
 // Tulis parameter elektrik profil motor ke slot NVS mesin, lalu verifikasi
 // balasan firmware. DB adalah sumber kebenaran; NVS mesin hanya cache yang
@@ -45,7 +60,15 @@ async function syncMotorParams(deviceId, deviceCh, profile) {
   const deadline = Date.now() + PARAM_SYNC_DEADLINE_MS;
   let lastErr = 'tidak diketahui';
 
+  // Percobaan hanya DIMULAI kalau sisa waktu masih cukup untuk menampungnya
+  // (termasuk jeda sebelum percobaan ke-2/3) — deadline 10 s tidak pernah
+  // dilewati meski itu berarti percobaan yang dilakukan kurang dari 3.
   for (let attempt = 1; attempt <= PARAM_SYNC_ATTEMPTS; attempt += 1) {
+    if (attempt > 1) {
+      if (Date.now() + PARAM_SYNC_GAP_MS + DEVICE_CMD_TIMEOUT_MS > deadline) break;
+      await sleep(PARAM_SYNC_GAP_MS);
+    }
+    if (Date.now() + DEVICE_CMD_TIMEOUT_MS > deadline) break;
     try {
       const reply = await sendToDevice(deviceId, line);
       const json = JSON.parse(String(reply).slice('#OK setparam '.length));
@@ -54,13 +77,9 @@ async function syncMotorParams(deviceId, deviceCh, profile) {
     } catch (err) {
       lastErr = err.message;
     }
-    const isLast = attempt === PARAM_SYNC_ATTEMPTS;
-    const noTimeLeft = Date.now() + PARAM_SYNC_GAP_MS >= deadline;
-    if (isLast || noTimeLeft) break;
-    await sleep(PARAM_SYNC_GAP_MS);
   }
 
-  throw new ApiError(502, `Gagal menyiapkan parameter charger: ${lastErr}`);
+  throw chargerPrepError({ deviceId, deviceCh, slot: profile.fw_slot, lastErr });
 }
 
 // ============ START (sesi berbayar) ============
@@ -116,7 +135,13 @@ export async function startSession({ userId, channelId, motorProfileId, mode, ta
   const ch = channel.device_ch;
   try {
     const st0 = getDevice(channel.dev_id)?.lastState?.ch?.find((x) => x.ch === ch)?.st;
-    if (st0 === CH_STATE.DONE) await sendToDevice(channel.dev_id, buildClear(ch));
+    if (st0 === CH_STATE.DONE) {
+      try {
+        await sendToDevice(channel.dev_id, buildClear(ch));
+      } catch (e) {
+        throw chargerPrepError({ deviceId: channel.dev_id, ch, step: 'clear', err: e.message });
+      }
+    }
     await syncMotorParams(channel.dev_id, ch, profile);
   } catch (err) {
     await releaseClaim();
