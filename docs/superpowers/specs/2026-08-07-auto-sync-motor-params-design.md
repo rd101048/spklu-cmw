@@ -285,8 +285,19 @@ SELECT id, brand, model, fw_slot, vset_v, iset_a, ocp_a, otp_c, lvp_v
 FROM motor_profiles
 WHERE vset_v NOT BETWEEN 1 AND 125 OR iset_a NOT BETWEEN 0 AND 50
    OR ocp_a NOT BETWEEN 0.1 AND 52 OR otp_c NOT BETWEEN 60 AND 120
-   OR lvp_v NOT BETWEEN 10 AND 145 OR ocp_a < iset_a;
+   OR lvp_v NOT BETWEEN 10 AND 145 OR ocp_a < iset_a
+   OR fw_slot NOT BETWEEN 0 AND 9
+   OR vset_v IS NULL OR iset_a IS NULL OR ocp_a IS NULL
+   OR otp_c IS NULL OR lvp_v IS NULL OR fw_slot IS NULL;
 ```
+
+Pemeriksaan `IS NULL` wajib ada dan tidak boleh dihapus: di SQL,
+`NULL NOT BETWEEN 1 AND 125` menghasilkan NULL (bukan TRUE), sehingga baris
+ber-NULL akan lolos diam-diam dari klausa `BETWEEN`. Padahal
+`assertParamRange()` mengonversinya lewat `Number(null)` yang bernilai `0` —
+di bawah batas bawah `vset` — jadi baris seperti itu tetap menggagalkan
+setiap sesi. Tanpa cek NULL, audit ini melaporkan "bersih" untuk persis
+kasus yang seharusnya ia tangkap.
 
 Baris apa pun yang dikembalikan query ini harus diperbaiki lewat admin UI
 sebelum deploy, supaya tidak ada motor yang tiba-tiba gagal charging.
