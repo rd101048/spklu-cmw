@@ -79,7 +79,7 @@ static String webMotorName[3] = {"", "", ""};
 
 // Slave IDs for 3 channels
 // NOTE: set to 0 to disable a channel in firmware.
-static const uint8_t SLAVE_ID[3] = {1, 2, 3};
+static const uint8_t SLAVE_ID[3] = {1, 2, 0};
 static inline bool chEnabled(uint8_t c){ return (c < 3) && (SLAVE_ID[c] != 0); }
 
 // Start stop Timing
@@ -287,7 +287,10 @@ static void loadPanelPin(){
   if (!isValidPin(panelPin)) panelPin = "1234";
 }
 
-static void savePanelPin(const String& newPin){
+// CATATAN: belum dipanggil dari command mana pun — fitur PIN panel masih
+// setengah jadi (loadPanelPin() dipakai di setup, penulisnya belum ada).
+// Sengaja non-static agar tidak memicu warning "defined but not used".
+void savePanelPin(const String& newPin){
   // Namespace "spklu" sudah dibuka sekali di loadProfilesFromNVSOrDefault()
   // (dipanggil di setup) dan tetap terbuka selama runtime. Memanggil
   // prefs.begin() berulang tidak diperlukan; cukup tulis nilainya.
@@ -306,142 +309,22 @@ static void savePanelPin(const String& newPin){
 //   rs485TxOff();
 
 
-// ===========================================================
-//                      NEXTION HELPERS
-// ===========================================================
-void nxSendCmd(const String &cmd) {
-  SerialNextion.print(cmd);
-  SerialNextion.write(0xFF);
-  SerialNextion.write(0xFF);
-  SerialNextion.write(0xFF);
-}
-
-// Optional UI components (if you created them)
-void uiMsg(const String& s, uint16_t color=0xAD97) {
-  // if t_msg doesn't exist, Nextion will ignore (bkcmd=0 recommended)
-  nxSendCmd("t_msg.txt=\"" + s + "\"");
-  nxSendCmd("t_msg.pco=" + String(color));
-}
-
-// Show a short message on the active channel page (uses g_sum).
-// This helps debugging interlocks like "STOP dulu" when user presses motor buttons.
-void setChanMsg(uint8_t c, const String& s, uint16_t color=0xFCA0, uint32_t durMs=2500) {
-  if (c >= 3) return;
-  chanMsgText[c] = s;
-  chanMsgColor[c] = color;
-  chanMsgUntil[c] = millis() + durMs;
-  if (activePage == (uint8_t)(c+1)) {
-    nxSendCmd("g_sum.txt=\"" + s + "\"");
-    nxSendCmd("g_sum.pco=" + String(color));
-  }
-}
-
-
-// ===========================================================
-//                 NEXTION INPUT PARSER (ROBUST)
-//  - Handles Nextion return frames terminated by FF FF FF
-//    (sendme 0x66, touch 0x65, ack 0x01/0x00, startup 0x00..)
-//  - Handles ASCII commands ended with '\n'
-// ===========================================================
-struct NxParser {
-  // ASCII command buffer
-  String lineBuf;
-
-  // Binary frame buffer (Nextion return data)
-  bool inFrame = false;
-  uint8_t fBuf[32];
-  uint8_t fLen = 0;
-  uint8_t ffCount = 0;
-
-  void resetFrame(){ inFrame=false; fLen=0; ffCount=0; }
-
-  void handleFrame() {
-    if (fLen < 4) return; // minimal: <type> FF FF FF
-    uint8_t type = fBuf[0];
-
-    // strip last 3 FFs logically
-    uint8_t payloadLen = (fLen >= 3) ? (uint8_t)(fLen - 3) : 0;
-
-    // 0x66: sendme – current page
-    if (type == 0x66 && payloadLen >= 2) {
-      activePage = fBuf[1];
-      return;
-    }
-
-    // 0x65: touch event (ignored here)
-    // 0x00..0x1F: status/ack/error codes (ignored)
-    // 0x70/0x71: get return string/number (ignored for now)
-    (void)type;
-  }
-
-  bool hasLine(String &out) {
-    out = "";
-
-    while (SerialNextion.available()) {
-      uint8_t b = SerialNextion.read();
-
-      // If we're in a binary frame, accumulate until FF FF FF
-      if (inFrame) {
-        if (fLen < sizeof(fBuf)) fBuf[fLen++] = b;
-
-        if (b == 0xFF) ffCount++; else ffCount = 0;
-
-        if (ffCount >= 3) {
-          // end of frame
-          handleFrame();
-          resetFrame();
-        }
-        continue;
-      }
-
-      // Start of binary frame?
-      // IMPORTANT: do NOT treat '\r'/'\n' as binary, because those are our ASCII delimiters.
-      const bool isAsciiDelimiter = (b == '\n' || b == '\r');
-      const bool isKnownBinaryLead = (b == 0x65 || b == 0x66 || b == 0x67 || b == 0x68 || b == 0x70 || b == 0x71 || b == 0xFE || b == 0xFD);
-      const bool isControl = (b < 0x20) && !isAsciiDelimiter;
-
-      if (isKnownBinaryLead || isControl) {
-        inFrame = true;
-        fLen = 0;
-        ffCount = 0;
-        fBuf[fLen++] = b;
-        continue;
-      }
-
-      // ASCII command handling
-      char c = (char)b;
-      if (c == '\n') {
-        out = lineBuf;
-        lineBuf = "";
-        out.trim();
-        if (out.length()) return true;
-      } else if (c == '\r') {
-        // ignore CR
-      } else {
-        lineBuf += c;
-        if (lineBuf.length() > 220) lineBuf = "";
-      }
-    }
-
-    return false;
-  }
-} nx;
 
 // ===========================================================
 //                      PROFILE DEFAULTS
 // ===========================================================
 void initDefaultProfiles() {
   for(int c=0;c<3;c++){
-    profiles[c][0] = {"United T1800 Normal Charge", 64.30f, 15.00f, 16.00f, 65, 85.00f};
-    profiles[c][1] = {"United T1800 Fast Charge", 64.30f, 20.00f, 21.00f, 65, 85.00f};
+    profiles[c][0] = {"United T1800 Normal Charge", 64.30f, 10.00f, 16.00f, 65, 85.00f};
+    profiles[c][1] = {"United T1800 Fast Charge", 64.30f, 15.00f, 16.00f, 65, 85.00f};
     profiles[c][2] = {"Polytron Normal Charge", 84.00f, 10.00f, 11.00f, 65, 85.00f};
-    profiles[c][3] = {"Polytron Fast Charge", 84.00f,  20.00f,  21.00f, 65, 85.00f};
+    profiles[c][3] = {"Polytron Fast Charge", 84.00f,  15.00f,  16.00f, 65, 85.00f};
     profiles[c][4] = {"Gesits Normal Charge", 84.00f, 10.00f, 11.00f, 65, 85.00f};
-    profiles[c][5] = {"Gesits Fast Charge", 84.00f, 20.00f, 21.00f, 65, 85.00f};
+    profiles[c][5] = {"Gesits Fast Charge", 84.00f, 15.00f, 16.00f, 65, 85.00f};
     profiles[c][6] = {"Honda CUV-e", 55.00f, 10.00f, 11.00f, 65, 85.00f};
     profiles[c][7] = {"Honda ICON-e", 55.00f, 10.00f, 11.00f, 65, 85.00f};
     profiles[c][8] = {"Polytron EVO",  71.00f,  10.00f, 11.00f, 65, 85.00f};
-    profiles[c][9] = {"Alpha Atom", 62.40f, 10.00f, 11.00f, 65, 85.00f};
+    profiles[c][9] = {"Custom", 62.40f, 10.00f, 11.00f, 65, 85.00f};
   }
 }
 
@@ -491,254 +374,18 @@ void loadProfilesFromNVSOrDefault() {
   }
 }
 
-// ===========================================================
-//                      XY12550S MODBUS OPS
-// ===========================================================
-
-static inline bool xyOk(uint8_t c, uint8_t mbRes) {
-  return (chEnabled(c) && (mbRes == nodes[c].ku8MBSuccess));
-}
-
-bool xySetOutput(uint8_t c, bool on) {
-  if (!chEnabled(c)) return false;
-  return xyOk(c, nodes[c].writeSingleRegister(0x0012, on ? 1 : 0)); // ONOFF
-}
-
-// Try to "enable" device/panel logic so ONOFF works even when LCD panel is still off.
-// This does NOT intentionally turn output ON; it only prepares the stage.
-// W5 FIX: delay() di sini memblokir loop(). Fungsi ini hanya dipanggil dari:
-//   - setup()      : blocking OK karena belum masuk loop
-//   - PANELALL cmd : diterima dari HMI, blocking singkat bisa ditoleransi
-//   - SETSAVE cmd  : diterima dari HMI, blocking singkat bisa ditoleransi
-// Delay dikurangi ke minimum yang aman berdasarkan datasheet XY12550S.
-bool xyEnableStage(uint8_t c) {
-  if (!chEnabled(c)) return false;
-
-  // 1) unlock (some units block ONOFF when locked)
-  nodes[c].writeSingleRegister(REG_LOCK, 0);
-  delay(20); // W5 FIX: dikurangi dari 30ms ke 20ms
-
-  // 2) enable device logic (if supported by your XY firmware)
-  nodes[c].writeSingleRegister(REG_DEVICE, 1);
-  delay(50); // W5 FIX: dikurangi dari 80ms ke 50ms
-
-  // 3) safety: make sure output is OFF before we proceed
-  nodes[c].writeSingleRegister(0x0012, 0);
-  delay(10); // W5 FIX: dikurangi dari 20ms ke 10ms
-
-  // Optional verify (non-fatal)
-  nodes[c].readHoldingRegisters(REG_DEVICE, 1);
-  nodes[c].readHoldingRegisters(REG_LOCK, 1);
-  return true;
-}
 
 
-bool xyExtractM(uint8_t c, uint8_t m) {
-  if (!chEnabled(c)) return false;
-  return xyOk(c, nodes[c].writeSingleRegister(0x001D, m)); // EXTRACT-M
-}
 
-bool xySelectDataSet(uint8_t c, uint8_t m) {
-  if (!chEnabled(c)) return false;
-  if (SW_CLF_FORCE_OFF_BEFORE_SWITCH) {
-    xySetOutput(c, false);
-    delay(SW_CLF_DELAY_MS);
-  }
-  bool ok = xyExtractM(c, m);
-  if (SW_CLF_FORCE_OFF_BEFORE_SWITCH) delay(SW_CLF_DELAY_MS);
-  return ok;
-}
-
-// Build 15 regs for group base..base+0x0E
-void buildGroupRegs15(const MotorProfile& p, uint16_t regs[15]) {
-  for(int i=0;i<15;i++) regs[i]=0;
-
-  // default rules (can be expanded later per profile)
-  float ovp  = p.vset_V * 1.05f;
-  float oppW = p.vset_V * p.ocp_A;
-
-  regs[0]  = regV100(p.vset_V);
-  regs[1]  = regA100(p.iset_A);
-  regs[2]  = regV100(p.lvp_V);
-  regs[3]  = regV100(ovp);
-  regs[4]  = regA100(p.ocp_A);
-  regs[5]  = clampU16((int32_t)lroundf(oppW * XY_OPP_SCALE)); // 0.1W
-
-  regs[6]  = 0; regs[7]=0;   // OHP off
-  regs[8]  = 0; regs[9]=0;   // OAH off
-  regs[10] = 0; regs[11]=0;  // OWH off
-
-  regs[12] = (uint16_t)p.otp_C;
-  regs[13] = 0; // INI default
-  regs[14] = 0; // ETP off
-}
-
-bool xyWriteGroup15(uint8_t c, uint8_t m, const MotorProfile& p) {
-  if (!chEnabled(c)) return false;
-
-  uint16_t base = 0x0050 + (uint16_t)m * 0x0010;
-  uint16_t regs[15];
-  buildGroupRegs15(p, regs);
-  for(int i=0;i<15;i++) nodes[c].setTransmitBuffer(i, regs[i]);
-  return xyOk(c, nodes[c].writeMultipleRegisters(base, 15));
-}
-
-bool xyVerifyGroup(uint8_t c, uint8_t m, const MotorProfile& p) {
-  if (!chEnabled(c)) return false;
-
-  uint16_t base = 0x0050 + (uint16_t)m * 0x0010;
-  uint8_t res = nodes[c].readHoldingRegisters(base, 15); // offsets 0..14
-  if (!xyOk(c, res)) return false;
-
-  auto get = [&](uint16_t off){ return nodes[c].getResponseBuffer(off); };
-
-  // BUGFIX: pakai konstanta skala yang SAMA dengan sisi tulis (buildGroupRegs15),
-  // supaya verify tidak selalu gagal bila XY_A_SCALE/XY_V_SCALE diubah kelak.
-  float vset = get(0) / XY_V_SCALE;
-  float iset = get(1) / XY_A_SCALE;
-  float lvp  = get(2) / XY_V_SCALE;
-  float ovp  = get(3) / XY_V_SCALE;
-  float ocp  = get(4) / XY_A_SCALE;
-  float opp  = get(5) / XY_OPP_SCALE;
-
-  uint16_t ohp_h = get(6);
-  uint16_t ohp_m = get(7);
-  uint16_t oah_l = get(8);
-  uint16_t oah_h = get(9);
-  uint16_t owh_l = get(10);
-  uint16_t owh_h = get(11);
-
-  int otp   = (int)get(12);
-  uint16_t ini = get(13);
-  uint16_t etp = get(14);
-
-  float ovpExp  = p.vset_V * 1.05f;
-  float oppExpW = p.vset_V * p.ocp_A;
-
-  if (fabsf(vset - p.vset_V) > TOL_V) return false;
-  if (fabsf(iset - p.iset_A) > TOL_A) return false;
-  if (fabsf(lvp  - p.lvp_V ) > TOL_LVP) return false;
-  if (fabsf(ovp  - ovpExp ) > TOL_V) return false;
-  if (fabsf(ocp  - p.ocp_A) > TOL_A) return false;
-  if (fabsf(opp  - oppExpW) > 1.0f) return false; // power tolerance (W)
-
-  // expected to be off by default
-  if (ohp_h != 0 || ohp_m != 0) return false;
-  if (oah_l != 0 || oah_h != 0) return false;
-  if (owh_l != 0 || owh_h != 0) return false;
-
-  if (otp != p.otp_C) return false;
-  if (ini != 0) return false;
-  if (etp != 0) return false;
-
-  return true;
-}
-
-bool xyReadBlock(uint8_t c) {
-  if (!chEnabled(c)) return false;
-
-  // 0x0000..0x0014 (21 registers)
-  uint8_t res = nodes[c].readHoldingRegisters(0x0000, 0x0015);
-  if (!xyOk(c, res)) return false;
-
-  auto &r = ch[c].r;
-
-  uint16_t vset = nodes[c].getResponseBuffer(0x0000);
-  uint16_t iset = nodes[c].getResponseBuffer(0x0001);
-  uint16_t vout = nodes[c].getResponseBuffer(0x0002);
-  uint16_t iout = nodes[c].getResponseBuffer(0x0003);
-  uint16_t pwr  = nodes[c].getResponseBuffer(0x0004);
-  uint16_t uin  = nodes[c].getResponseBuffer(0x0005);
-
-  uint16_t wh_l = nodes[c].getResponseBuffer(0x0008);
-  uint16_t wh_h = nodes[c].getResponseBuffer(0x0009);
-
-  uint16_t out_h= nodes[c].getResponseBuffer(0x000A);
-  uint16_t out_m= nodes[c].getResponseBuffer(0x000B);
-  uint16_t out_s= nodes[c].getResponseBuffer(0x000C);
-
-  uint16_t t_in = nodes[c].getResponseBuffer(0x000D);
-  uint16_t t_ex = nodes[c].getResponseBuffer(0x000E);
-
-  uint16_t pr   = nodes[c].getResponseBuffer(0x0010);
-  uint16_t cvcc = nodes[c].getResponseBuffer(0x0011);
-  uint16_t onoff= nodes[c].getResponseBuffer(0x0012);
-
-  r.vset  = vset / XY_V_SCALE;
-  r.iset  = iset / XY_A_SCALE;
-  r.vout  = vout / XY_V_SCALE;
-  r.iout  = iout / XY_A_SCALE;
-  r.power = pwr  / 10.0f; // 0.1W/LSB pada unit ini (datasheet radix 2 = 0.01W; penulis merevisi ke /10 sesuai pengukuran). Tidak memengaruhi billing.
-  r.uin   = uin  / XY_V_SCALE;
-
-  r.wh_mWh= ((uint32_t)wh_h << 16) | wh_l;
-  r.out_seconds = (uint32_t)out_h*3600UL + (uint32_t)out_m*60UL + out_s;
-
-  // Temperature: assume 0.1°C scaling
-  r.t_in = t_in / 10.0f;
-  r.t_ex = t_ex / 10.0f;
-
-  r.protect = pr;
-  r.cvcc = cvcc;
-  r.onoff = onoff;
-
-  return true;
-}
-
-// Baca blok dengan beberapa percobaan cepat untuk menahan glitch transien
-// pada bus RS485 (CRC/timeout sesekali) sebelum dihitung sebagai kegagalan.
-bool xyReadBlockRetry(uint8_t c, uint8_t attempts) {
-  for (uint8_t i = 0; i < attempts; i++) {
-    if (xyReadBlock(c)) return true;
-  }
-  return false;
-}
-
-bool writeReg(uint8_t c, uint16_t reg, uint16_t val)
-{
-  if (c >= 3) return false;
-  uint8_t sid = SLAVE_ID[c];
-  if (sid == 0) return false;
-
-  nodes[c].begin(sid, SerialModbus);
-  uint8_t r = nodes[c].writeSingleRegister(reg, val);
-  return (r == nodes[c].ku8MBSuccess);
-}
-
-
-void xyPanelSet(bool awake)
-{
-  static int8_t last = -1;
-  if ((int8_t)awake == last) return;
-  last = awake;
-
-  for (uint8_t c = 0; c < 3; c++)
-  {
-    if (SLAVE_ID[c] == 0) continue;
-
-    if (awake)
-    {
-      writeReg(c, REG_SLEEP, XY_SLEEP_MINUTES);
-      writeReg(c, REG_LOCK, 0);                 // unlock
-      writeReg(c, REG_BLED, XY_BLED_WAKE);      // backlight on
-    }
-    else
-    {
-      writeReg(c, REG_BLED, XY_BLED_SLEEP);     // backlight off
-      writeReg(c, REG_LOCK, 1);                 // lock
-      writeReg(c, REG_SLEEP, XY_SLEEP_MINUTES);
-    }
-    delay(20);
-  }
-}
-
-
+// Lapisan komunikasi Modbus ke modul XY12550S. Bergantung pada konstanta
+// REG_*/XY_*_SCALE/TOL_*/SW_CLF_*, array nodes[]/ch[]/SLAVE_ID[], chEnabled(),
+// dan SerialModbus yang semuanya dideklarasikan di atas.
+#include "xy_modbus.h"
 
 // ===========================================================
 //                     SESSION / BILLING
 // ===========================================================
 void resetSession(uint8_t c) {
-  ch[c].sessionWhStart_mWh = ch[c].r.wh_mWh;
   ch[c].sessionWhLast_mWh  = ch[c].r.wh_mWh;  // BUGFIX billing: baseline akumulator
   ch[c].sessionWhAccum_mWh = 0;
   ch[c].sessionStartMillis = millis();
@@ -752,8 +399,18 @@ void resetSession(uint8_t c) {
 void sessionAccumulate(uint8_t c) {
   uint32_t now  = ch[c].r.wh_mWh;
   uint32_t last = ch[c].sessionWhLast_mWh;
-  if (now >= last) ch[c].sessionWhAccum_mWh += (now - last);
-  else             ch[c].sessionWhAccum_mWh += now; // counter modul ter-reset -> energi sejak reset
+
+  // BUGFIX billing: hanya hitung energi saat sesi BENAR-BENAR berjalan.
+  // Sebelumnya akumulasi jalan terus termasuk saat IDLE/DONE, sehingga
+  // perubahan counter modul di luar sesi (modul dipakai manual oleh teknisi,
+  // power-cycle, sisa hitungan lama) ikut masuk tagihan pelanggan berikutnya.
+  if (ch[c].state == CHARGING) {
+    if (now >= last) ch[c].sessionWhAccum_mWh += (now - last);
+    else             ch[c].sessionWhAccum_mWh += now; // counter modul ter-reset
+  }
+
+  // Baseline selalu diikutkan supaya lompatan counter di luar sesi tidak
+  // ikut tertagih saat sesi berikutnya dimulai.
   ch[c].sessionWhLast_mWh = now;
 }
 
@@ -765,11 +422,27 @@ uint32_t sessionSec(uint8_t c) {
   return (millis() - ch[c].sessionStartMillis) / 1000UL;
 }
 
-// timer helpers (prototypes)
-static inline void tmrStart(uint8_t c);
-static inline void tmrStop(uint8_t c);
-static inline void tmrReset(uint8_t c);
-static inline uint32_t tmrSec(uint8_t c);
+// ===================  Helper Timer  ==========================
+// Definisi dinaikkan ke sini (sebelumnya prototipe + definisi terpisah jauh)
+// supaya modul UI yang di-include di bawah bisa memakainya langsung.
+static inline void tmrStart(uint8_t c){
+  if (!runRunning[c]) { runRunning[c] = true; runStartMs[c] = millis(); }
+}
+static inline void tmrStop(uint8_t c){
+  if (runRunning[c]) {
+    runMsAccum[c] += (millis() - runStartMs[c]);
+    runRunning[c] = false;
+  }
+}
+static inline void tmrReset(uint8_t c){
+  runMsAccum[c] = 0;
+  runRunning[c] = false;
+  runStartMs[c] = millis();
+}
+static inline uint32_t tmrSec(uint8_t c){
+  uint32_t ms = runMsAccum[c] + (runRunning[c] ? (millis() - runStartMs[c]) : 0);
+  return ms / 1000UL;
+}
 
 // UI mode indicator — definisi di bawah bersama backend
 void uiUpdateMode();
@@ -787,39 +460,77 @@ static inline bool isChargeCompleteProtect(uint16_t pr) {
   return pr == 13;
 }
 
+// Lapisan HMI Nextion (parser masukan + seluruh penulisan tampilan).
+// Di-include DI SINI, bukan di bawah, karena state machine di bawahnya
+// (goChargeComplete, handleOCPRetry, checkOverTemp) memanggil setChanMsg()
+// dan uiMsg(). Bergantung pada: sessionKWh(), tmrSec(), isChargeCompleteProtect(),
+// activePage, chanMsg*[], profiles[][], webMotorName[], dan uiUpdateMode()
+// yang dideklarasikan di atas.
+#include "ui_nextion.h"
+
 // comm=true bila FAULT dipicu komunikasi Modbus hilang (boleh auto-recover),
 // comm=false bila dipicu proteksi modul (butuh CLEAR manual).
 void goFault(uint8_t c, bool comm=false) {
   xySetOutput(c, false);
   tmrStop(c);
+
+  // BUGFIX (keausan flash): pencatatan NVS hanya boleh terjadi saat TRANSISI
+  // masuk FAULT. Sebelumnya updateChannelState() memanggil goFault() pada
+  // SETIAP poll selama proteksi masih aktif (mis. OVP/LVP menetap), sehingga
+  // 2 key NVS ditulis ~3x per detik. NVS ESP32 hanya tahan ~100k siklus tulis:
+  // satu fault yang tak kunjung di-CLEAR bisa merusak partisi dalam hitungan jam.
+  const bool transisiBaru = (ch[c].state != FAULT);
   ch[c].faultIsComm = comm;
   ch[c].state = FAULT;
 
-  // Phase 3 hardening: catat kejadian FAULT ke NVS (frekuensi rendah, hanya saat
-  // transisi masuk FAULT) untuk diagnosa lapangan. Namespace "spklu" sudah terbuka.
-  prefs.putUInt("fault_cnt", prefs.getUInt("fault_cnt", 0) + 1);
-  prefs.putUShort("last_pr", ch[c].r.protect);
+  if (transisiBaru) {
+    prefs.putUInt("fault_cnt", prefs.getUInt("fault_cnt", 0) + 1);
+    prefs.putUShort("last_pr", ch[c].r.protect);
+  }
 }
 
-// reason: nama event yang dikirim ke backend ("session_stop" default —
-// dipakai juga oleh goChargeComplete() & handleCmd STOP dengan reason lain,
-// backend membedakan label alasan berhenti dari nama event ini).
-void goDone(uint8_t c, const char *reason = "session_stop") {
+// ===========================================================
+//  SATU-SATUNYA JALUR PENGAKHIRAN SESI
+//  Semua penyebab berakhirnya sesi (STOP HMI/web, kuota habis, kabel
+//  dicabut, e-stop, over-temp, output modul mati) WAJIB lewat sini supaya
+//  channel selalu ditinggalkan dalam keadaan konsisten. Sebelumnya logika
+//  ini disalin di 5 tempat dengan isi yang berbeda-beda, dan setiap salinan
+//  lupa me-reset hal yang berbeda.
+//
+//  BUGFIX BILLING KRITIS: sessArmed[c] dulu hanya di-reset oleh CLEAR.
+//  Akibatnya START berikutnya melewati resetSession() sehingga akumulator
+//  energi sesi lama TERBAWA — pelanggan kedua ikut membayar energi
+//  pelanggan pertama. Sekarang selalu di-reset di sini.
+// ===========================================================
+static void endSession(uint8_t c, const char *event) {
   xySetOutput(c, false);
   tmrStop(c);
+
   ch[c].done_kWh = sessionKWh(c);
   ch[c].done_rp  = (uint32_t)lroundf(ch[c].done_kWh * PRICE_PER_KWH);
   ch[c].done_sec = tmrSec(c);
-  ch[c].state = DONE;
-  // BUGFIX (security/billing): sesi berakhir -> cabut otorisasi (auth sekali pakai).
-  // Sebelumnya STOP dari web & goChargeComplete() masuk PAUSED (bukan DONE) tanpa
-  // deauthorize, sehingga bila onoff modul balik ON (tombol fisik/auto-resume)
-  // channel langsung CHARGING lagi TANPA otorisasi baru — padahal backend sudah
-  // menutup & me-refund sesi itu (celah charging gratis pasca-refund).
+  ch[c].state    = DONE;
+
+  // Sesi berikutnya harus mulai dari nol.
+  sessArmed[c]    = false;
+  cabutCount[c]   = 0;
+  cabutArmedMs[c] = 0;
+
+  // Jangan biarkan retry OCP menyalakan ulang output setelah sesi berakhir.
+  ch[c].ocpState      = Channel::OCP_NONE;
+  ch[c].ocpRetryCount = 0;
+
+  // Otorisasi berbayar bersifat sekali pakai: sesi selesai -> cabut.
   ch[c].authorized = false;
   webMotorName[c]  = "";
   ch[c].limitType  = 0;
-  backendEmitSession(c, reason);
+
+  backendEmitSession(c, event);
+}
+
+// reason: nama event yang dikirim ke backend ("session_stop" default).
+void goDone(uint8_t c, const char *reason = "session_stop") {
+  endSession(c, reason);
 }
 
 void goChargeComplete(uint8_t c) {
@@ -834,27 +545,13 @@ void goChargeComplete(uint8_t c) {
 // Dipanggil saat kabel terdeteksi dicabut paksa saat charging.
 // Output dimatikan, sesi di-snapshot, tampil notif di HMI.
 void goCabutKabel(uint8_t c) {
-  xySetOutput(c, false);
-  tmrStop(c);
-
-  ch[c].done_kWh = sessionKWh(c);
-  ch[c].done_rp  = (uint32_t)lroundf(ch[c].done_kWh * PRICE_PER_KWH);
-  ch[c].done_sec = tmrSec(c);
-
-  cabutCount[c]   = 0;
-  cabutArmedMs[c] = 0;
-  ch[c].state     = DONE;
-  // BUGFIX (security/billing): kabel dicabut -> sesi berakhir, cabut otorisasi.
-  ch[c].authorized = false;
-  webMotorName[c]  = "";
-  ch[c].limitType  = 0;
+  endSession(c, "cable_unplug");
 
   char buf[64];
   snprintf(buf, sizeof(buf), "Kabel Dicabut | %.3f kWh | Rp %lu",
            ch[c].done_kWh, (unsigned long)ch[c].done_rp);
   setChanMsg(c, buf, 0xFCA0, 8000);
   uiMsg("KABEL DICABUT", 0xFCA0);
-  backendEmitSession(c, "cable_unplug");
 }
 
 // ===========================================================
@@ -875,7 +572,6 @@ void handleOCPRetry(uint8_t c) {
     if (ch[c].ocpState != Channel::OCP_NONE) {
       ch[c].ocpState = Channel::OCP_NONE;
       ch[c].ocpRetryCount = 0;
-      ch[c].ocpLastProtectCode = 0;
     }
     return;
   }
@@ -910,17 +606,15 @@ void handleOCPRetry(uint8_t c) {
     if (ch[c].state != CHARGING) {
       ch[c].ocpState = Channel::OCP_NONE;
       ch[c].ocpRetryCount = 0;
-      ch[c].ocpLastProtectCode = 0;
       return;
     }
     if ((int32_t)(millis() - ch[c].ocpRetryUntilMs) < 0) return; // belum waktunya
 
-    ch[c].ocpRetryCount++;
-    bool sent = xySetOutput(c, true);                 // coba energize ulang
-    ch[c].ocpRetryUntilMs = millis() + OCP_RETRY_INTERVAL_MS;
-
+    // BUGFIX (stres hardware): jatah retry diperiksa SEBELUM energize.
+    // Urutan lama menyalakan output pada percobaan terakhir lalu langsung
+    // mematikannya lagi di goFault() dalam pemanggilan yang sama — modul
+    // di-energize ke kondisi over-current tanpa manfaat sama sekali.
     if (ch[c].ocpRetryCount >= OCP_MAX_RETRIES) {
-      // Jatah retry habis -> FAULT, tunggu CLEAR manual.
       ch[c].ocpState = Channel::OCP_FAULT;
       goFault(c, false);                              // output OFF + state FAULT
       setChanMsg(c, "OCP - retry habis. Tekan CLEAR.", 0xF9C6, 5000);
@@ -928,6 +622,10 @@ void handleOCPRetry(uint8_t c) {
       backendEmitFault(c, "ocp_fault");
       return;
     }
+
+    ch[c].ocpRetryCount++;
+    bool sent = xySetOutput(c, true);                 // coba energize ulang
+    ch[c].ocpRetryUntilMs = millis() + OCP_RETRY_INTERVAL_MS;
 
     char buf[48];
     snprintf(buf, sizeof(buf), "OCP retry %u/%u%s",
@@ -957,22 +655,8 @@ void checkOverTemp(uint8_t c) {
 
   // Soft-stop opsional: hentikan lebih awal sebelum OTP hardware memutus.
   if (OTP_SOFT_STOP && tmax >= OTP_STOP_C && ch[c].state == CHARGING) {
-    xySetOutput(c, false);
-    tmrStop(c);
-    ch[c].done_kWh = sessionKWh(c);
-    ch[c].done_rp  = (uint32_t)lroundf(ch[c].done_kWh * PRICE_PER_KWH);
-    ch[c].done_sec = tmrSec(c);
-    // konsisten dengan transisi DONE lain: reset cabut/OCP & cabut otorisasi.
-    cabutCount[c]   = 0;
-    cabutArmedMs[c] = 0;
-    ch[c].ocpState  = Channel::OCP_NONE;
-    ch[c].ocpRetryCount = 0;
-    ch[c].authorized = false;
-    webMotorName[c]  = "";
-    ch[c].limitType  = 0;
-    ch[c].state = DONE;
+    endSession(c, "overtemp_stop");
     setChanMsg(c, "STOP: suhu terlalu tinggi", 0xF9C6, 6000);
-    backendEmitSession(c, "overtemp_stop");
   }
 }
 
@@ -1001,7 +685,7 @@ void updateChannelState(uint8_t c) {
       if (ch[c].state == CHARGING) goChargeComplete(c);
       return;
     } else {                                      // proteksi lain -> FAULT (CLEAR manual)
-      goFault(c, false);
+      if (ch[c].state != FAULT) goFault(c, false);
       return;
     }
   }
@@ -1013,9 +697,19 @@ void updateChannelState(uint8_t c) {
     return;
   }
 
+  // Output modul menyala tanpa lewat START (tombol fisik modul, auto-resume
+  // setelah power-cycle). BUGFIX: dulu hanya state yang diubah — timer durasi
+  // tidak pernah dijalankan, sehingga tmrSec() beku di 0. Akibatnya durasi yang
+  // ditampilkan & ditagih salah, dan batas sesi berbasis waktu (limitType==3)
+  // TIDAK PERNAH tercapai sehingga sesi berjalan tanpa batas.
   if ((ch[c].state == IDLE || ch[c].state == SELECT || ch[c].state == DONE || ch[c].state == PAUSED) &&
       ch[c].r.onoff == 1) {
     ch[c].state = CHARGING;
+    tmrStart(c);
+    if (!sessArmed[c]) { resetSession(c); sessArmed[c] = true; }
+    ch[c].limitReached = false;
+    cabutCount[c]   = 0;
+    cabutArmedMs[c] = millis() + CABUT_ARM_DELAY_MS;
   }
 
   // Auto-recovery comm-fault: jika sebelumnya FAULT karena komunikasi dan
@@ -1067,278 +761,7 @@ void updateChannelState(uint8_t c) {
 }
 
 
-// ===================  Helper Timer  ==========================
 
-static inline void tmrStart(uint8_t c){
-  if (!runRunning[c]) { runRunning[c] = true; runStartMs[c] = millis(); }
-}
-static inline void tmrStop(uint8_t c){
-  if (runRunning[c]) {
-    runMsAccum[c] += (millis() - runStartMs[c]);
-    runRunning[c] = false;
-  }
-}
-static inline void tmrReset(uint8_t c){
-  runMsAccum[c] = 0;
-  runRunning[c] = false;
-  runStartMs[c] = millis();
-}
-static inline uint32_t tmrSec(uint8_t c){
-  uint32_t ms = runMsAccum[c] + (runRunning[c] ? (millis() - runStartMs[c]) : 0);
-  return ms / 1000UL;
-}
-
-
-// ===========================================================
-//                      UI UPDATE (MINIMAL)
-// ===========================================================
-String fmt1(float v){ char b[24]; snprintf(b,sizeof(b),"%.1f",v); return String(b); }
-String fmt2(float v){ char b[24]; snprintf(b,sizeof(b),"%.2f",v); return String(b); }
-
-String prShort(uint16_t pr) {
-  switch(pr){
-    case 0:  return "OK";
-    case 1:  return "OVP";
-    case 2:  return "OCP";
-    case 3:  return "OPP";
-    case 4:  return "LVP";
-    case 5:  return "OAH";
-    case 6:  return "OHP";
-    case 7:  return "OTP";
-    case 8:  return "OEP";
-    case 9:  return "OWH";
-    case 10: return "ICP";
-    case 11: return "ETP";
-    case 13: return "CHG DONE";
-    default: return "PR=" + String(pr);
-  }
-}
-
-uint16_t stColor(uint8_t c) {
-  if (!chEnabled(c)) return 0x7BEF; // gray
-  if (ch[c].modbusFailCount >= MODBUS_FAIL_LIMIT) return 0xF9C6; // red-ish
-  if (ch[c].r.protect == 0 || isChargeCompleteProtect(ch[c].r.protect)) return 0x362B; // green
-  return 0xFCA0; // orange
-}
-
-void uiHighlightMotor(uint8_t motorIdx) {
-  for (int i = 0; i < 10; i++) {
-    nxSendCmd("b_m" + String(i) + ".bco="  + String(MOTOR_INACTIVE_BCO));
-    nxSendCmd("b_m" + String(i) + ".pco="  + String(MOTOR_INACTIVE_PCO));
-    nxSendCmd("b_m" + String(i) + ".bco2=" + String(MOTOR_INACTIVE_BCO));
-  }
-
-  nxSendCmd("b_m" + String(motorIdx) + ".bco="  + String(MOTOR_ACTIVE_BCO));
-  nxSendCmd("b_m" + String(motorIdx) + ".pco="  + String(MOTOR_ACTIVE_PCO));
-  nxSendCmd("b_m" + String(motorIdx) + ".bco2=" + String(MOTOR_ACTIVE_BCO));
-}
-
-void uiSetMotorLabels(uint8_t c) {
-  for(int i=0;i<10;i++){
-    // Slot yang sedang aktif pakai nama dari web (webMotorName) kalau ada;
-    // 9 slot lain (bukan pilihan aktif) selalu pakai label asli firmware.
-    // Override TIDAK berlaku saat halaman Settings teknisi sedang terbuka
-    // (ch[c].settingOpen) — teknisi butuh lihat label asli NVS untuk
-    // identifikasi profil yang sedang di-adjust, bukan nama sementara web.
-    String label = (i == ch[c].motorIdx && !ch[c].settingOpen && webMotorName[c].length())
-      ? webMotorName[c] : profiles[c][i].label;
-    nxSendCmd("b_m"+String(i)+".txt=\""+label+"\"");
-    delay(1);
-  }
-}
-
-void uiSetChannelDisabledCard(uint8_t idx) {
-  // idx: 0..2, components: t1_, t2_, t3_
-  // W2 FIX: snprintf menggantikan String concat
-  char buf[32];
-  const char* p = (idx==0) ? "t1_" : (idx==1) ? "t2_" : "t3_";
-  snprintf(buf, sizeof(buf), "%smot.txt=\"-\"",      p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%sst.txt=\"DISABLED\"", p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%sst.pco=0x7BEF",       p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%sv.txt=\"-\"",          p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%si.txt=\"-\"",          p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%sp.txt=\"-\"",          p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%sset.txt=\"-\"",        p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%skwh.txt=\"-\"",        p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%srp.txt=\"-\"",         p); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "%stm.txt=\"-\"",         p); nxSendCmd(buf);
-}
-
-void uiUpdateMonitor() {
-  // W2 FIX: gunakan char buf + snprintf untuk menghindari fragmentasi heap
-  // dari puluhan String sementara setiap 250ms
-  char buf[80];
-
-  for(int c=0;c<3;c++){
-    if(!chEnabled(c)) { uiSetChannelDisabledCard(c); continue; }
-
-    float kwh = sessionKWh(c);
-    uint32_t rp = (uint32_t)lroundf(kwh * PRICE_PER_KWH);
-    uint32_t sec = tmrSec(c);
-    char tb[16]; snprintf(tb,sizeof(tb),"%02lu:%02lu:%02lu",sec/3600,(sec%3600)/60,sec%60);
-
-    const char* pref_s = (c==0) ? "t1_" : (c==1) ? "t2_" : "t3_";
-
-    snprintf(buf, sizeof(buf), "%s%s", pref_s, "mot.txt=\"");
-    String motLabel = webMotorName[c].length()
-      ? webMotorName[c] : profiles[c][ch[c].motorIdx].label;
-    String mcmd = String(buf) + motLabel + "\"";
-    nxSendCmd(mcmd);
-
-    String st;
-    if (isChargeCompleteProtect(ch[c].r.protect)) {
-      st = "OFF | Charging Complete";
-    } else {
-      st = (ch[c].r.onoff ? "ON" : "OFF");
-      st += (ch[c].r.cvcc == 0 ? " | CV | " : " | CC | ");
-      st += prShort(ch[c].r.protect);
-    }
-
-    snprintf(buf, sizeof(buf), "%sst.txt=\"", pref_s);
-    nxSendCmd(String(buf) + st + "\"");
-    snprintf(buf, sizeof(buf), "%sst.pco=%u", pref_s, stColor(c));
-    nxSendCmd(buf);
-
-    char vb[12], ib[12], pb[12], vsetb[12], isetb[12];
-    snprintf(vb,    sizeof(vb),    "%.2fV",  ch[c].r.vout);
-    snprintf(ib,    sizeof(ib),    "%.2fA",  ch[c].r.iout);
-    snprintf(pb,    sizeof(pb),    "%.2fW",  ch[c].r.power);
-    snprintf(vsetb, sizeof(vsetb), "%.2fV",  ch[c].r.vset);
-    snprintf(isetb, sizeof(isetb), "%.2fA",  ch[c].r.iset);
-
-    snprintf(buf, sizeof(buf), "%sv.txt=\"%s\"",   pref_s, vb);    nxSendCmd(buf);
-    snprintf(buf, sizeof(buf), "%si.txt=\"%s\"",   pref_s, ib);    nxSendCmd(buf);
-    snprintf(buf, sizeof(buf), "%sp.txt=\"%s\"",   pref_s, pb);    nxSendCmd(buf);
-    snprintf(buf, sizeof(buf), "%sset.txt=\"SET %s / %s\"", pref_s, vsetb, isetb); nxSendCmd(buf);
-
-    snprintf(buf, sizeof(buf), "%skwh.txt=\"%.3f kWh\"", pref_s, kwh); nxSendCmd(buf);
-    snprintf(buf, sizeof(buf), "%srp.txt=\"Rp %lu\"",    pref_s, (unsigned long)rp); nxSendCmd(buf);
-    snprintf(buf, sizeof(buf), "%stm.txt=\"%s\"",        pref_s, tb); nxSendCmd(buf);
-  }
-}
-
-void uiUpdateChannel(uint8_t c) {
-  // W2 FIX: semua UI update pakai char buf + snprintf, bukan String concatenation
-  char buf[96];
-
-  if (!chEnabled(c)) {
-    snprintf(buf, sizeof(buf), "CH%u DISABLED", (unsigned)(c+1));
-    uiMsg(buf, 0xFCA0);
-    nxSendCmd("page page_welcome");
-    return;
-  }
-
-  float kwh = sessionKWh(c);
-  uint32_t rp = (uint32_t)lroundf(kwh * PRICE_PER_KWH);
-  uint32_t sec = tmrSec(c);
-  char tb[16]; snprintf(tb,sizeof(tb),"%02lu:%02lu:%02lu",sec/3600,(sec%3600)/60,sec%60);
-
-  snprintf(buf, sizeof(buf), "t_ch.txt=\"CH%u\"", (unsigned)(c+1)); nxSendCmd(buf);
-  nxSendCmd("t_mot.txt=\"" + profiles[c][ch[c].motorIdx].label + "\"");
-
-  String st;
-  if (isChargeCompleteProtect(ch[c].r.protect)) {
-    st = "OFF | Charging Complete";
-  } else {
-    st = (ch[c].r.onoff ? "ON" : "OFF");
-    st += (ch[c].r.cvcc == 0 ? " | CV | " : " | CC | ");
-    st += prShort(ch[c].r.protect);
-  }
-  nxSendCmd("t_st.txt=\"" + st + "\"");
-  snprintf(buf, sizeof(buf), "t_st.pco=%u", stColor(c)); nxSendCmd(buf);
-
-  snprintf(buf, sizeof(buf), "t_v.txt=\"%.2fV\"",  ch[c].r.vout);  nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "t_i.txt=\"%.2fA\"",  ch[c].r.iout);  nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "t_p.txt=\"%.2fW\"",  ch[c].r.power); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "t_set.txt=\"SET %.2fV / %.2fA\"", ch[c].r.vset, ch[c].r.iset); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "t_uin.txt=\"UIN %.2fV\"", ch[c].r.uin); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "t_tmp.txt=\"TIN %.1fC TEX %.1fC\"", ch[c].r.t_in, ch[c].r.t_ex); nxSendCmd(buf);
-  nxSendCmd("t_pr.txt=\"PROTECT " + String(ch[c].r.protect) + " (" + prShort(ch[c].r.protect) + ")\"");
-
-  snprintf(buf, sizeof(buf), "t_pay.txt=\"Rp %lu\"",   (unsigned long)rp); nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "t_kwh.txt=\"%.3f kWh\"", kwh);               nxSendCmd(buf);
-  snprintf(buf, sizeof(buf), "t_tm.txt=\"%s\"",        tb);                nxSendCmd(buf);
-
-  // optional summary line / transient messages
-  // B2 FIX: gunakan chanMsgExpired() yang tahan millis() overflow
-  if (!chanMsgExpired(c) && chanMsgText[c].length()) {
-    nxSendCmd("g_sum.txt=\"" + chanMsgText[c] + "\"");
-    nxSendCmd("g_sum.pco=" + String(chanMsgColor[c]));
-  } else if (ch[c].state == DONE || ch[c].state == PAUSED) {
-    uint32_t s = ch[c].done_sec;
-    char dtb[16];
-    snprintf(dtb,sizeof(dtb),"%02lu:%02lu:%02lu", s/3600, (s%3600)/60, s%60);
-
-    String sumText;
-    if (ch[c].state == PAUSED) {
-      if (isChargeCompleteProtect(ch[c].r.protect)) {
-        sumText = "Charging Complete | Last Session | " + String(ch[c].done_kWh,3) +
-                  " kWh | Rp " + String(ch[c].done_rp) +
-                  " | " + String(dtb);
-      } else {
-        sumText = "Paused | Last Session | " + String(ch[c].done_kWh,3) +
-                  " kWh | Rp " + String(ch[c].done_rp) +
-                  " | " + String(dtb);
-      }
-    } else {
-      sumText = "Done: " + String(ch[c].done_kWh,3) +
-                " kWh | Rp " + String(ch[c].done_rp) +
-                " | " + String(dtb);
-    }
-
-    nxSendCmd("g_sum.txt=\"" + sumText + "\"");
-    nxSendCmd("g_sum.pco=0x362B");
-  }
-
-
-}
-
-
-// ===========================================================
-//                  SETTINGS PAGE UI HELPERS
-//  Expected components on each setting_CHn page (recommended):
-//   - t_sch (optional): header text
-//   - t_motor: motor label (e.g. "M3 Vario")
-//   - t_vset, t_iset, t_lvp, t_ocp, t_otp: value texts
-//   - t_msg: status text (shared with uiMsg())
-//   - optional motor buttons b_m0..b_m9 for direct selection
-// ===========================================================
-void goToChannelPage(uint8_t c){
-  // expects page names: p1_ch1 / p2_ch2 / p3_ch3
-  nxSendCmd("page p"+String(c+1)+"_ch"+String(c+1));
-}
-
-void uiUpdateSetting(uint8_t c){
-  if (!chEnabled(c)) return;
-
-  uint8_t m = ch[c].editMotorIdx;
-  const auto &p = ch[c].editProfile;
-
-  nxSendCmd("t_sch.txt=\"SETTING CH"+String(c+1)+"\""); // optional
-  nxSendCmd("t_motor.txt=\"M"+String(m)+" "+profiles[c][m].label+"\"");
-  nxSendCmd("t_vset.txt=\""+fmt2(p.vset_V)+" V\"");
-  nxSendCmd("t_iset.txt=\""+fmt2(p.iset_A)+" A\"");
-  nxSendCmd("t_lvp.txt=\""+fmt2(p.lvp_V)+" V\"");
-  nxSendCmd("t_ocp.txt=\""+fmt2(p.ocp_A)+" A\"");
-  nxSendCmd("t_otp.txt=\""+String(p.otp_C)+" C\"");
-}
-
-void uiEnterPage(uint8_t page) {
-  uiUpdateMode(); // selalu refresh indikator mode di header HMI
-  if (page == 0) {
-    uiUpdateMonitor();
-  } else if (page >= 1 && page <= 3) {
-    uint8_t c = page - 1;
-    if (!chEnabled(c)) {
-      uiMsg("CH"+String(c+1)+" DISABLED", 0xFCA0);
-      nxSendCmd("page p0_mon");
-      return;
-    }
-    uiSetMotorLabels(c);
-    uiHighlightMotor(ch[c].motorIdx);
-    uiUpdateChannel(c);
-  }
-}
 
 // ===========================================================
 //                      COMMAND UTIL
@@ -1561,8 +984,16 @@ ch[c].settingOpen = true;
     profiles[c][m] = p;
     saveProfileToNVS(c, m);
 
-    bool okW = xyWriteGroup15(c, m, p);
-    bool okV = okW ? xyVerifyGroup(c, m, p) : false;
+    // Retry internal transaksi Modbus (2026-08-14, sama seperti $SETPARAM) --
+    // bus RS485 dibagi 3 channel, sekali frame kena noise jangan langsung
+    // dianggap gagal permanen.
+    bool okW = false, okV = false;
+    for (int attempt = 0; attempt < 3 && !(okW && okV); attempt++) {
+      if (ENABLE_TASK_WDT) esp_task_wdt_reset(); // cegah reboot paksa bila modul tak merespons
+      if (attempt > 0) delay(30);
+      okW = xyWriteGroup15(c, m, p);
+      okV = okW ? xyVerifyGroup(c, m, p) : false;
+    }
 
     if (okW && okV) {
       // If editing current selected motor, re-apply dataset (forces OFF first)
@@ -1633,7 +1064,6 @@ ch[c].settingOpen = true;
   // ===== Phase 1: Reset OCP retry state =====
   ch[c].ocpState = Channel::OCP_NONE;
   ch[c].ocpRetryCount = 0;
-  ch[c].ocpLastProtectCode = 0;
   ch[c].faultIsComm = false;
 
   // ===== Phase 2: Wipe sesi berbayar (siap untuk $AUTH berikutnya) =====
@@ -1750,15 +1180,9 @@ ch[c].done_sec = 0;
     if (!parseChannel(cmd, 5, c)) return;
     if (!ensureChannelEnabled(c)) return;
 
-    // BUGFIX (interlock): reset state OCP retry agar handleOCPRetry tidak
-    // menyalakan ulang output setelah STOP (mirror blok CLEAR).
-    ch[c].ocpState = Channel::OCP_NONE;
-    ch[c].ocpRetryCount = 0;
-    ch[c].ocpLastProtectCode = 0;
-
-    // Sesi berhenti dari web = final (bukan PAUSED yang bisa resume tanpa
-    // otorisasi baru) -> goDone() sudah set output OFF, snapshot, DONE,
-    // authorized=false, dan kirim event ke backend.
+    // endSession() di dalam goDone() sudah mematikan output, menghentikan
+    // timer, me-reset state OCP retry (agar tidak re-energize setelah STOP),
+    // mencabut otorisasi, dan mengirim event ke backend.
     goDone(c, "session_stop");
     uiMsg("CHARGING COMPLETE", 0x362B);
     return;
@@ -1774,8 +1198,17 @@ bool pushSelectedProfileToModule(uint8_t c) {
   if (!chEnabled(c)) return false;
 
   uint8_t m = ch[c].motorIdx;
-  bool okW = xyWriteGroup15(c, m, profiles[c][m]);
-  bool okV = okW ? xyVerifyGroup(c, m, profiles[c][m]) : false;
+  // Retry internal transaksi Modbus (2026-08-14, sama seperti $SETPARAM) --
+  // bus RS485 dibagi 3 channel, sekali frame kena noise jangan langsung
+  // dianggap gagal permanen -- terutama penting saat boot karena tidak ada
+  // percobaan ulang lain sesudahnya.
+  bool okW = false, okV = false;
+  for (int attempt = 0; attempt < 3 && !(okW && okV); attempt++) {
+    if (ENABLE_TASK_WDT) esp_task_wdt_reset(); // cegah reboot paksa bila modul tak merespons
+    if (attempt > 0) delay(30);
+    okW = xyWriteGroup15(c, m, profiles[c][m]);
+    okV = okW ? xyVerifyGroup(c, m, profiles[c][m]) : false;
+  }
   if (okW && okV) {
     xySelectDataSet(c, m);
     return true;
@@ -1792,27 +1225,10 @@ void doStopChannel(uint8_t c) {
   if (!chEnabled(c)) return;
   if (ch[c].state != CHARGING) return;
 
-  xySetOutput(c, false);
-  tmrStop(c);
-
-  // BUGFIX (interlock): reset state OCP retry agar tidak re-energize setelah e-stop.
-  ch[c].ocpState = Channel::OCP_NONE;
-  ch[c].ocpRetryCount = 0;
-  ch[c].ocpLastProtectCode = 0;
-
-  ch[c].done_kWh = sessionKWh(c);
-  ch[c].done_rp  = (uint32_t)lroundf(ch[c].done_kWh * PRICE_PER_KWH);
-  ch[c].done_sec = tmrSec(c);
-
-  ch[c].state = DONE;
-  // BUGFIX (security/billing): e-stop mengakhiri sesi -> cabut otorisasi berbayar.
-  ch[c].authorized = false;
-  webMotorName[c]  = "";
-  ch[c].limitType  = 0;
+  endSession(c, "session_stop");
   uiMsg("CHARGING COMPLETE", 0x362B);
   if (getActivePage() == (uint8_t)(c + 1))
     setChanMsg(c, "Charging Complete", 0x362B);
-  backendEmitSession(c, "session_stop");
 }
 
 // Polling debounce pushbutton, dipanggil setiap loop().
@@ -1873,12 +1289,15 @@ static uint32_t beLastTelemetry = 0;
 // Salin string ke buffer hanya untuk karakter aman (alfanumerik, '_', '-'),
 // supaya tidak merusak JSON dan tidak overflow. Selalu NUL-terminated.
 static void beCopySanitized(char* dst, size_t dstSz, const String& src) {
+  if (!dst || dstSz == 0) return;   // guard: dstSz-1 akan underflow bila 0
   size_t j = 0;
-  for (int i = 0; i < src.length() && j < dstSz - 1; i++) {
-    char ch = src[i];
-    bool ok = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
-              (ch >= 'a' && ch <= 'z') || ch == '_' || ch == '-';
-    if (ok) dst[j++] = ch;
+  const size_t n = (size_t)src.length();
+  // Nama variabel sengaja BUKAN 'ch': itu membayangi array channel global.
+  for (size_t i = 0; i < n && (j + 1) < dstSz; i++) {
+    const char k = src[(int)i];
+    const bool ok = (k >= '0' && k <= '9') || (k >= 'A' && k <= 'Z') ||
+                    (k >= 'a' && k <= 'z') || k == '_' || k == '-';
+    if (ok) dst[j++] = k;
   }
   dst[j] = '\0';
 }
@@ -1954,18 +1373,8 @@ void backendCheckSessionLimit(uint8_t c) {
 
   // Kuota tercapai -> hentikan output, snapshot, lapor backend.
   ch[c].limitReached = true;
-  xySetOutput(c, false);
-  tmrStop(c);
-  ch[c].done_kWh = sessionKWh(c);
-  ch[c].done_rp  = (uint32_t)lroundf(ch[c].done_kWh * PRICE_PER_KWH);
-  ch[c].done_sec = tmrSec(c);
-  ch[c].state    = DONE;
-  // BUGFIX (security/billing): kuota habis -> cabut otorisasi (auth sekali pakai).
-  ch[c].authorized = false;
-  webMotorName[c]  = "";
-  ch[c].limitType  = 0;
+  endSession(c, "session_complete");
   setChanMsg(c, "Kuota tercapai - Sesi selesai", 0x362B, 6000);
-  backendEmitSession(c, "session_complete");
 }
 
 static void backendHandleLine(const String& ln) {
@@ -2111,8 +1520,19 @@ static void backendHandleLine(const String& ln) {
     xySetOutput(c, false);
     delay(SW_CLF_DELAY_MS);
 
-    bool okW = xyWriteGroup15(c, (uint8_t)slot, newP);
-    bool okV = okW ? xyVerifyGroup(c, (uint8_t)slot, newP) : false;
+    // Retry internal untuk transaksi Modbus RS485 tulis+verifikasi (2026-08-14):
+    // 3 channel berbagi satu bus RS485, dan sebelumnya cuma 1x percobaan --
+    // sekali frame kena noise/CRC error, langsung #ERR walau bus normal lagi
+    // sepersekian detik kemudian. Backend juga retry $SETPARAM penuh, tapi
+    // itu mengulang seluruh enable-stage (lebih lambat); retry di sini jauh
+    // lebih murah karena cuma mengulang transaksi Modbus itu sendiri.
+    bool okW = false, okV = false;
+    for (int attempt = 0; attempt < 3 && !(okW && okV); attempt++) {
+      if (ENABLE_TASK_WDT) esp_task_wdt_reset(); // cegah reboot paksa bila modul tak merespons
+      if (attempt > 0) delay(30);
+      okW = xyWriteGroup15(c, (uint8_t)slot, newP);
+      okV = okW ? xyVerifyGroup(c, (uint8_t)slot, newP) : false;
+    }
     if (!okW || !okV) { Serial.println("#ERR setparam_write_failed"); return; }
 
     profiles[c][slot] = newP;
@@ -2458,7 +1878,10 @@ void loop() {
       nxSendCmd("t_hcon.pco=0x362B");
     }
 
-    if (activePage == 0) uiUpdateMonitor();
-    else if (activePage >= 1 && activePage <= 3) uiUpdateChannel(getActivePage() - 1);
+    // Pakai snapshot curPage yang sama seperti blok page-change di atas.
+    // Membaca activePage ulang di sini bisa memberi indeks channel yang tidak
+    // sinkron dengan pemeriksaan rentangnya.
+    if (curPage == 0) uiUpdateMonitor();
+    else if (curPage >= 1 && curPage <= 3) uiUpdateChannel((uint8_t)(curPage - 1));
   }
 }

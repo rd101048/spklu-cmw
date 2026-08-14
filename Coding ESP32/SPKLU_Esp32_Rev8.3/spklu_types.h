@@ -35,7 +35,6 @@ struct Channel {
   uint8_t motorIdx = 0;       // selected motor type (M0..M9)
 
   // Session baseline
-  uint32_t sessionWhStart_mWh = 0;
   uint32_t sessionStartMillis = 0;
   // BUGFIX billing: akumulator energi sesi (mWh) + nilai counter terakhir, supaya
   // energi tidak hilang saat counter modul XY ter-reset di tengah sesi.
@@ -72,7 +71,6 @@ struct Channel {
   OCPState ocpState = OCP_NONE;
   uint8_t ocpRetryCount = 0;        // current attempt number
   uint32_t ocpRetryUntilMs = 0;     // when to attempt next retry
-  uint8_t ocpLastProtectCode = 0;   // track if protect changed
 
   // ============ BACKEND / PAYMENT SESSION (Phase 2) ============
   // Diisi oleh perintah $AUTH dari backend (website payment) lewat Serial.
