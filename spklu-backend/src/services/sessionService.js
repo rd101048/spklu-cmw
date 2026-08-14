@@ -15,13 +15,16 @@ class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-// Auto-sync parameter motor (spec 2026-08-07). sendToDevice punya timeout 5 s
-// per perintah, jadi 3x timeout beruntun = ~18 s — terlalu lama untuk operasi
-// yang ditunggu user di layar. Deadline total memotongnya di 10 s: 10s menang,
-// dan boleh kurang dari 3 percobaan bila waktu tidak cukup.
-const PARAM_SYNC_ATTEMPTS = 3;
+// Auto-sync parameter motor (spec 2026-08-07, direvisi setelah uji hardware
+// 2026-08-14). Uji fisik menunjukkan penulisan NVS di mesin kadang timeout
+// (bukan #ERR cepat) dan baru berhasil di percobaan ke-3/4/5 — dengan deadline
+// 10 s lama, satu percobaan yang timeout (~5 s) sudah menghabiskan hampir
+// seluruh anggaran sehingga retry ke-2 nyaris tidak pernah sempat dimulai.
+// User lebih memilih menunggu lebih lama daripada gagal, jadi deadline
+// dinaikkan agar ~5 percobaan penuh (skenario timeout beruntun) tetap muat.
+const PARAM_SYNC_ATTEMPTS = 6;
 const PARAM_SYNC_GAP_MS = 1500;
-const PARAM_SYNC_DEADLINE_MS = 10000;
+const PARAM_SYNC_DEADLINE_MS = 32000;
 // Cermin CMD_TIMEOUT_MS di deviceHub.js: satu perintah bisa menggantung selama
 // ini, jadi percobaan hanya dimulai kalau masih muat sebelum deadline.
 const DEVICE_CMD_TIMEOUT_MS = 5000;

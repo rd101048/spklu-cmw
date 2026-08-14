@@ -22,11 +22,11 @@ const PRICE_FALLBACK = 2440;
 
 // Label indikatif untuk overlay "menyiapkan charger". Backend hanya satu
 // panggilan, jadi tahapan digerakkan timer lokal mengikuti urutan nyata di
-// sessionService: $CLEAR -> $SETPARAM -> verifikasi -> retry. Biasanya
-// berakhir <= ~10 detik berkat deadline auto-sync di backend, tapi deadline
-// itu diukur sejak sebuah percobaan mulai dan tidak menghitung waktu antre
-// di belakang perintah lain ke device yang sama, jadi durasi nyata kadang
-// bisa lebih lama.
+// sessionService: $CLEAR -> $SETPARAM -> verifikasi -> retry. Deadline
+// auto-sync di backend sekarang ~32 detik (dinaikkan setelah uji hardware
+// menunjukkan penulisan NVS kadang perlu beberapa kali percobaan sebelum
+// berhasil), jadi tahap terakhir "Mencoba ulang" bisa bertahan cukup lama —
+// ini disengaja, lebih baik user menunggu daripada sesi gagal dimulai.
 const PREP_STAGES = [
   'Menghubungkan ke charger…',
   'Menulis parameter motor ke mesin…',
