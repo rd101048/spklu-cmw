@@ -48,3 +48,6 @@ venv/
 
 # ---- PM2 runtime ----
 .pm2/
+
+# ---- Nextion HMI project files (besar, binary) ----
+Nextion HMI/
