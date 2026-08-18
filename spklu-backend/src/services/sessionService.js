@@ -449,9 +449,11 @@ export function startReconciler() {
       for (const sess of rows) {
         const dev = getDevice(sess.device_id);
         let orphaned = false;
+        let deviceReachable = false;
         if (dev && dev.lastState) {
           const entry = dev.lastState.ch?.find((x) => Number(x.ch) === Number(sess.device_ch));
           orphaned = !entry || (entry.sid || '') !== sess.id;
+          deviceReachable = true;
         } else if (!dev) {
           const [row] = await query(
             `SELECT 1 AS dead FROM devices WHERE id=? AND (last_seen_at IS NULL OR last_seen_at < DATE_SUB(NOW(), ${DEVICE_DEAD_AFTER_SQL}))`,
@@ -460,6 +462,22 @@ export function startReconciler() {
           orphaned = Boolean(row);
         }
         if (!orphaned) continue;
+
+        // Audit C4 (2026-08-18): sid mismatch TIDAK membuktikan mesin sudah
+        // berhenti fisik -- terbukti di lapangan ESP32 bisa reboot di tengah
+        // sesi (RAM sessionId hilang) sementara output ke motor tetap ON,
+        // karena state itu dipegang modul XY, bukan RAM ESP32. Dulu reconciler
+        // langsung menutup pembukuan tanpa pernah mengirim $STOP -- channel
+        // macet "CHARGING" selamanya (telemetry berikutnya menimpa balik status
+        // ke CHARGING) dan motor tetap mengisi gratis tanpa tercatat. Kalau
+        // device masih bisa dihubungi, paksa channel berhenti dulu (best-effort,
+        // sama seperti fallback gagal-start di startSession) sebelum menutup
+        // sesi di DB -- supaya fisik & database selalu konvergen ke berhenti.
+        if (deviceReachable) {
+          await sendToDevice(sess.device_id, buildStop(sess.device_ch)).catch(() => {});
+          await sendToDevice(sess.device_id, buildDeauth(sess.device_ch)).catch(() => {});
+        }
+
         console.warn(`[reconciler] menutup sesi yatim ${sess.id} (konsumsi ${sess.consumed_kwh} kWh)`);
         await finalizePayment(
           sess,
