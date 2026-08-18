@@ -6,6 +6,7 @@ import { paginate } from './helpers.js';
 import { notify } from '../realtime/clientHub.js';
 import { isDeviceOnline } from '../realtime/deviceHub.js';
 import { motorFields, assertMotorCoherent } from '../services/motorProfile.js';
+import { adminForceStopChannel } from '../services/sessionService.js';
 import { config } from '../config.js';
 
 export const adminRouter = Router();
@@ -199,6 +200,16 @@ adminRouter.post('/channels/:id/maintenance', async (req, res, next) => {
     await query('UPDATE channels SET maintenance=?, status=? WHERE id=?',
       [on ? 1 : 0, on ? 'OFFLINE' : 'READY', req.params.id]);
     res.json({ ok: true, maintenance: on });
+  } catch (err) { next(err); }
+});
+
+// Paksa hentikan channel yang macet (mis. sisa sesi yatim yang belum sempat
+// dibereskan reconciler, atau device sempat reboot sementara output fisik
+// tetap ON). Kirim $STOP+$DEAUTH ke device best-effort, tutup sesi ACTIVE
+// yang menempel di channel itu kalau ada, lalu paksa reset channel ke READY.
+adminRouter.post('/channels/:id/force-stop', async (req, res, next) => {
+  try {
+    res.json(await adminForceStopChannel(req.params.id));
   } catch (err) { next(err); }
 });
 

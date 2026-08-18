@@ -263,6 +263,50 @@ export async function stopSession(sid, requesterId, { isAdmin = false } = {}) {
   return { ok: true };
 }
 
+// ============ Force-stop channel (admin, audit C4) ============
+// Untuk kasus channel macet menunjukkan CHARGING tanpa sesi yang bisa
+// di-stop lewat jalur normal -- mis. reconciler menutup sesi yatim sebelum
+// fix C4 ada, atau device sempat reboot dan kehilangan sessionId sementara
+// output fisik tetap ON. Selalu kirim $STOP+$DEAUTH best-effort ke device
+// (walau tidak ada sesi ACTIVE tercatat), lalu paksa reset baris channel --
+// beda dari finalizePayment yang cuma reset via WHERE current_session_id=?
+// (tidak ngaruh kalau kolom itu sudah kadung NULL, seperti pada channel
+// yang sedang macet).
+export async function adminForceStopChannel(channelId) {
+  const [chn] = await query(
+    'SELECT device_id, device_ch, maintenance FROM channels WHERE id = ?', [channelId],
+  );
+  if (!chn) throw new ApiError(404, 'Channel tidak ditemukan');
+
+  let deviceReachable = false;
+  if (chn.device_id) {
+    deviceReachable = Boolean(getDevice(chn.device_id));
+    await sendToDevice(chn.device_id, buildStop(chn.device_ch)).catch(() => {});
+    await sendToDevice(chn.device_id, buildDeauth(chn.device_ch)).catch(() => {});
+  }
+
+  const [sess] = await query(
+    "SELECT * FROM sessions WHERE channel_id = ? AND status = 'ACTIVE' ORDER BY start_time DESC LIMIT 1",
+    [channelId],
+  );
+  if (sess) {
+    await finalizePayment(
+      sess,
+      { kwh: Number(sess.consumed_kwh) || 0, sec: 0 },
+      'admin_force_stop',
+    );
+  }
+
+  if (!chn.maintenance) {
+    await query(
+      "UPDATE channels SET status='READY', current_user_id=NULL, current_session_id=NULL WHERE id=?",
+      [channelId],
+    );
+  }
+
+  return { ok: true, deviceReachable, sessionClosed: Boolean(sess) };
+}
+
 // ============ Sesi aktif user (pemulihan UI setelah refresh) ============
 export async function getActiveSession(userId) {
   const [sess] = await query(
