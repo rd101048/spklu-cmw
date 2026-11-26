@@ -8,6 +8,8 @@ import { authRouter } from './routes/auth.js';
 import { userRouter } from './routes/user.js';
 import { sessionsRouter } from './routes/sessions.js';
 import { adminRouter } from './routes/admin.js';
+import { exportRouter } from './routes/export.js';
+import { authRequired, requireAdmin } from './auth/jwt.js';
 
 export const app = express();
 // Backend selalu di belakang Nginx (proxy_pass 127.0.0.1:3001) — tanpa ini,
@@ -43,6 +45,7 @@ app.get('/api/health', (_req, res) => res.json({ ok: true }));
 app.use('/api/auth', authRouter);
 app.use('/api/user', userRouter);
 app.use('/api', sessionsRouter); // /api/locations, /api/motors, /api/sessions, /api/price
+app.use('/api/admin/export', authRequired, requireAdmin, exportRouter); // sebelum adminRouter
 app.use('/api/admin', adminRouter);
 
 app.use((_req, res) => res.status(404).json({ error: 'Endpoint tidak ditemukan' }));

@@ -5,7 +5,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   LayoutDashboard, MapPin, HardDrive, PlugZap, Bike, WalletCards,
-  ScrollText, Users, ShieldCheck, Bell, LogOut, Zap, Menu, X,
+  ScrollText, Users, ShieldCheck, Bell, LogOut, Zap, Menu, X, Download,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { useTopic } from '../lib/ws';
@@ -24,6 +24,7 @@ const NAV = [
   { to: '/admin/motor', label: 'Motor Profiles', icon: Bike },
   { to: '/admin/topup', label: 'Top-Up', icon: WalletCards },
   { to: '/admin/log', label: 'Log Transaksi', icon: ScrollText },
+  { to: '/admin/export', label: 'Export', icon: Download },
   { to: '/admin/users', label: 'Pengguna', icon: Users },
 ];
 

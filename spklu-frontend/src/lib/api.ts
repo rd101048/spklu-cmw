@@ -21,13 +21,24 @@ export const tokenStore = {
   clear: () => sessionStorage.removeItem('cmw_token'),
 };
 
+const authHeader = (): Record<string, string> =>
+  tokenStore.get() ? { authorization: `Bearer ${tokenStore.get()}` } : {};
+
+// 401 global (lihat penjelasan invarian di request()): dipakai request() & download().
+function guardUnauthorized(status: number, path: string) {
+  if (status === 401 && tokenStore.get() && !path.startsWith('/auth')) {
+    tokenStore.clear();
+    window.location.href = '/auth';
+  }
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(BASE + path, {
     method,
     credentials: 'include',
     headers: {
       'content-type': 'application/json',
-      ...(tokenStore.get() ? { authorization: `Bearer ${tokenStore.get()}` } : {}),
+      ...authHeader(),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -39,12 +50,32 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   // salah di /user/me/mfa/verify-enable) SELALU memakai 403 di backend,
   // bukan 401 — jadi 401 di sini murni berarti sesi sudah tidak valid lagi,
   // tanpa perlu pengecualian per-route.
-  if (res.status === 401 && tokenStore.get() && !path.startsWith('/auth')) {
-    tokenStore.clear();
-    window.location.href = '/auth';
-  }
+  guardUnauthorized(res.status, path);
   if (!res.ok) throw new ApiError(res.status, json.error || `HTTP ${res.status}`);
   return json as T;
+}
+
+// Unduh file (CSV/XLSX) dari endpoint ber-auth. Link <a href> biasa tidak bisa
+// karena token JWT ada di sessionStorage (header Bearer), jadi: fetch -> blob -> klik <a>.
+// Mengembalikan nama file yang dipakai.
+async function download(path: string, fallbackName: string): Promise<string> {
+  const res = await fetch(BASE + path, { credentials: 'include', headers: authHeader() });
+  guardUnauthorized(res.status, path);
+  if (!res.ok) {
+    const json = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, json.error || `HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const name = /filename="?([^";]+)"?/.exec(res.headers.get('content-disposition') || '')?.[1] || fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
 }
 
 export const api = {
@@ -52,5 +83,6 @@ export const api = {
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   del: <T>(path: string) => request<T>('DELETE', path),
+  download,
   wsUrl: (token: string) => `${BASE.replace(/^http/, 'ws')}/ws/client?token=${token}`,
 };

@@ -15,6 +15,7 @@ import Channels from './pages/admin/Channels';
 import Motors from './pages/admin/Motors';
 import Topups from './pages/admin/Topups';
 import Logs from './pages/admin/Logs';
+import Export from './pages/admin/Export';
 import AdminUsers from './pages/admin/Users';
 import Admins from './pages/admin/Admins';
 
@@ -52,6 +53,7 @@ export default function App() {
           <Route path="motor" element={<Motors />} />
           <Route path="topup" element={<Topups />} />
           <Route path="log" element={<Logs />} />
+          <Route path="export" element={<Export />} />
           <Route path="users" element={<AdminUsers />} />
           {user.role === 'SUPERADMIN' && <Route path="admins" element={<Admins />} />}
         </Route>

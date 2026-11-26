@@ -8,6 +8,7 @@ import { Badge, Card } from '../../components/ui';
 import { Modal } from '../../components/overlay';
 import { CountUp } from '../../components/energy';
 import { PageHeader, Table, Pager } from './shared';
+import ExportButton from './ExportButton';
 import type { Paged, SessionTick } from '../../lib/types';
 
 interface LogRow {
@@ -58,6 +59,7 @@ export default function Logs() {
         title="Log Transaksi"
         sub="Seluruh sesi charging — sesi TRIAL (mesin mode offline) ditandai jelas, tanpa billing"
         icon={<FlaskConical size={20} />}
+        action={<ExportButton dataset="transactions" params={f} />}
       />
 
       <div className="mb-4 flex flex-wrap gap-2.5">
