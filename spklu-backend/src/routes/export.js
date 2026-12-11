@@ -30,7 +30,7 @@ const DATASETS = {
     async load(q) {
       const { where, params } = buildTransactionsWhere(q);
       const rows = await query(
-        `SELECT s.id, s.status, s.billing_type, s.consumed_kwh, s.total_cost, s.start_time, s.end_time,
+        `SELECT s.id, s.status, s.end_reason, s.billing_type, s.consumed_kwh, s.total_cost, s.start_time, s.end_time,
                 u.full_name, u.email, st.name AS station_name, d.name AS machine_name,
                 c.device_ch, mp.brand, mp.model
          FROM sessions s
@@ -55,6 +55,7 @@ const DATASETS = {
           { header: 'Status', key: 'status', width: 14 },
           { header: 'Mulai', key: 'start_time', type: 'datetime', width: 20 },
           { header: 'Selesai', key: 'end_time', type: 'datetime', width: 20 },
+          { header: 'Alasan Berhenti', key: 'end_reason', width: 22 },
         ],
         rows: rows.map((r) => {
           const trial = r.billing_type === 'TRIAL';

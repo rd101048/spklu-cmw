@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import ExcelJS from 'exceljs';
 import bcrypt from 'bcryptjs';
 import { query, withTx } from '../db.js';
 import { authRequired, requireAdmin, requireSuperadmin } from '../auth/jwt.js';
@@ -8,6 +9,7 @@ import { isDeviceOnline } from '../realtime/deviceHub.js';
 import { motorFields, assertMotorCoherent } from '../services/motorProfile.js';
 import { adminForceStopChannel } from '../services/sessionService.js';
 import { config } from '../config.js';
+import { buildTransactionsWhere as buildTxFilter } from '../services/exportFilters.js';
 
 export const adminRouter = Router();
 adminRouter.use(authRequired, requireAdmin);
@@ -327,30 +329,77 @@ adminRouter.post('/topups/:id/reject', async (req, res, next) => {
 });
 
 // ===== Log transaksi (semua sesi; TRIAL ditandai billing_type) =====
-adminRouter.get('/transactions', async (req, res, next) => {
-  try {
-    const { location, machine, channel, user, status, billing, from, to } = req.query;
-    const params = [];
-    let where = '1=1';
-    if (location) { where += ' AND c.station_id = ?'; params.push(location); }
-    if (machine)  { where += ' AND c.device_id = ?'; params.push(machine); }
-    if (channel)  { where += ' AND s.channel_id = ?'; params.push(channel); }
-    if (user)     { where += ' AND s.user_id = ?'; params.push(user); }
-    if (status)   { where += ' AND s.status = ?'; params.push(status.toUpperCase()); }
-    if (billing)  { where += ' AND s.billing_type = ?'; params.push(billing.toUpperCase()); }
-    if (from)     { where += ' AND s.start_time >= ?'; params.push(from); }
-    if (to)       { where += ' AND s.start_time < DATE_ADD(?, INTERVAL 1 DAY)'; params.push(to); }
-    res.json(await paginate(
-      `SELECT s.*, u.full_name, u.email, st.name AS station_name, d.name AS machine_name,
+// Filter dipakai bersama oleh tampilan tabel dan export (services/exportFilters.js)
+// supaya hasilnya selalu sama.
+
+const TX_SELECT = `SELECT s.*, u.full_name, u.email, st.name AS station_name, d.name AS machine_name,
               c.device_ch, mp.brand, mp.model
        FROM sessions s
        LEFT JOIN users u ON u.id = s.user_id
        JOIN channels c ON c.id = s.channel_id
        LEFT JOIN stations st ON st.id = c.station_id
        LEFT JOIN devices d ON d.id = c.device_id
-       LEFT JOIN motor_profiles mp ON mp.id = s.motor_profile_id
-       WHERE ${where} ORDER BY s.start_time DESC`, params, req.query,
-    ));
+       LEFT JOIN motor_profiles mp ON mp.id = s.motor_profile_id`;
+
+adminRouter.get('/transactions', async (req, res, next) => {
+  try {
+    const { where, params } = buildTxFilter(req.query);
+    res.json(await paginate(`${TX_SELECT} WHERE ${where} ORDER BY s.start_time DESC`, params, req.query));
+  } catch (err) { next(err); }
+});
+
+// Export Excel: filter sama dengan tabel, tanpa pagination (maks EXPORT_MAX baris).
+const EXPORT_MAX = 50000;
+const STATUS_ID = { COMPLETED: 'Selesai', ACTIVE: 'Berjalan', STOPPED: 'Dihentikan', FAULT: 'Gangguan' };
+adminRouter.get('/transactions/export', async (req, res, next) => {
+  try {
+    const { where, params } = buildTxFilter(req.query);
+    const rows = await query(
+      `${TX_SELECT} WHERE ${where} ORDER BY s.start_time DESC LIMIT ${EXPORT_MAX}`, params);
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Log Transaksi');
+    ws.columns = [
+      { header: 'Sesi',          key: 'id',       width: 26 },
+      { header: 'Waktu Mulai',   key: 'time',     width: 20, style: { numFmt: 'dd mmm yyyy hh:mm' } },
+      { header: 'Pengguna',      key: 'user',     width: 24 },
+      { header: 'Lokasi',        key: 'station',  width: 38 },
+      { header: 'Mesin',         key: 'machine',  width: 22 },
+      { header: 'Channel',       key: 'ch',       width: 9 },
+      { header: 'Motor',         key: 'motor',    width: 26 },
+      { header: 'Tipe',          key: 'type',     width: 10 },
+      { header: 'Energi (kWh)',  key: 'kwh',      width: 14, style: { numFmt: '0.000' } },
+      { header: 'Biaya (Rp)',    key: 'cost',     width: 14, style: { numFmt: '#,##0' } },
+      { header: 'Status',        key: 'status',   width: 13 },
+      { header: 'Alasan Berhenti', key: 'reason', width: 22 },
+    ];
+    for (const r of rows) {
+      const t = r.start_time ? new Date(r.start_time) : null;
+      ws.addRow({
+        id: r.id,
+        // Excel tidak punya zona waktu: geser +7 jam supaya tampil sebagai WIB.
+        time: t ? new Date(t.getTime() + 7 * 3600 * 1000) : null,
+        user: r.full_name || 'Tanpa user',
+        station: r.station_name || '',
+        machine: r.machine_name || '',
+        ch: r.device_ch || '',
+        motor: r.brand ? `${r.brand} ${r.model}` : '',
+        type: r.billing_type === 'TRIAL' ? 'Trial' : 'Payment',
+        kwh: Number(r.consumed_kwh) || 0,
+        cost: r.billing_type === 'TRIAL' ? 0 : Number(r.total_cost ?? 0),
+        status: STATUS_ID[r.status] || r.status,
+        reason: r.end_reason || '',
+      });
+    }
+    ws.getRow(1).font = { bold: true };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    ws.autoFilter = { from: 'A1', to: 'L1' };
+
+    const name = `log-transaksi-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    await wb.xlsx.write(res);
+    res.end();
   } catch (err) { next(err); }
 });
 

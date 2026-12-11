@@ -55,8 +55,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return json as T;
 }
 
-// Unduh file (CSV/XLSX) dari endpoint ber-auth. Link <a href> biasa tidak bisa
-// karena token JWT ada di sessionStorage (header Bearer), jadi: fetch -> blob -> klik <a>.
+// Unduh file (CSV/XLSX). Token ada di header Authorization, jadi tidak bisa
+// lewat link biasa: ambil sebagai blob lalu picu unduhan dari browser.
 // Mengembalikan nama file yang dipakai.
 async function download(path: string, fallbackName: string): Promise<string> {
   const res = await fetch(BASE + path, { credentials: 'include', headers: authHeader() });
@@ -74,15 +74,15 @@ async function download(path: string, fallbackName: string): Promise<string> {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000); // jangan langsung: sebagian browser butuh waktu
   return name;
 }
 
 export const api = {
+  download,
   get: <T>(path: string) => request<T>('GET', path),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   del: <T>(path: string) => request<T>('DELETE', path),
-  download,
   wsUrl: (token: string) => `${BASE.replace(/^http/, 'ws')}/ws/client?token=${token}`,
 };
